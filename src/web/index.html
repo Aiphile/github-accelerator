@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>网络加速器 · GitHub 与学术文献</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563eb'/><path d='M18 6 L10 18 h5 l-1 8 8-12 h-5 z' fill='white'/></svg>">
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="logo">⚡</div>
+    <div class="brand">网络加速器<small>GitHub · 学术文献 · 农业报告 · v1.3.1 · 免证书 · 免管理员</small></div>
+    <div class="spacer"></div>
+    <span class="badge" id="badge"><span class="dot"></span><span id="badge-text">加速未开启</span></span>
+    <button class="btn-ghost" id="btn-exit" style="margin-left:10px" title="停止加速并退出，还原系统代理与 Git 设置">退出程序</button>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- 主状态区 -->
+  <section class="hero">
+    <div class="hero-main">
+      <h1 id="hero-title">正在启动…</h1>
+      <p id="hero-desc">优选 GitHub、学术文献与 USDA 报告站点的边缘节点 IP，通过本地隧道直连。不修改流量内容，不安装任何证书。</p>
+    </div>
+    <div class="hero-actions">
+      <button class="btn btn-primary" id="btn-toggle">一键开启加速</button>
+    </div>
+  </section>
+
+  <!-- 生命周期提示 -->
+  <div class="lifebar">
+    <span class="lifebar-dot"></span>
+    <span>打开软件即<strong>自动开启加速</strong>。<strong>关闭本窗口（× 或 Alt+F4）即自动停止并还原所有系统设置</strong>，后台不留任何进程。</span>
+  </div>
+
+  <!-- 开机自启开关 -->
+  <div class="autostart-bar">
+    <div class="autostart-info">
+      <strong>开机自启</strong>
+      <span>开启后，Windows 登录时自动打开本软件并加速（默认关闭，可随时开关）</span>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="autostart-toggle">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <!-- 引导步骤 -->
+  <section class="steps" id="steps">
+    <div class="step active" data-step="1">
+      <div class="step-num">1</div><div class="step-label">检测环境</div>
+    </div>
+    <div class="step" data-step="2">
+      <div class="step-num">2</div><div class="step-label">优选节点</div>
+    </div>
+    <div class="step" data-step="3">
+      <div class="step-num">3</div><div class="step-label">开启加速</div>
+    </div>
+    <div class="step" data-step="4">
+      <div class="step-num">4</div><div class="step-label">验证连通</div>
+    </div>
+  </section>
+
+  <!-- 主体两栏 -->
+  <div class="grid">
+
+    <!-- 节点列表 -->
+    <section class="card">
+      <div class="card-head">
+        <h2>节点优选结果</h2>
+        <span class="hint"><span id="node-count">0</span> 个域名已测速</span>
+      </div>
+      <div class="card-body" id="node-list">
+        <div class="node"><span class="node-dot"></span><div><div class="node-name">正在初始化…</div></div><span class="lat none">—</span></div>
+      </div>
+      <div class="card-foot">
+        <button class="btn-ghost" id="btn-refresh">重新测速</button>
+        <span class="hint" style="font-size:11.5px;color:var(--text-3)">缓存 10 分钟自动刷新</span>
+      </div>
+    </section>
+
+    <!-- 统计 + Git -->
+    <section class="card">
+      <div class="card-head"><h2>运行状态</h2></div>
+      <div class="card-body" style="padding:0">
+        <div class="stat-row">
+          <div class="stat">
+            <div class="stat-label">加速连接</div>
+            <div class="stat-value" id="st-accel">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">当前活跃</div>
+            <div class="stat-value" id="st-active">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">下行流量</div>
+            <div class="stat-value" id="st-down">0 <small>MB</small></div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">优选命中率</div>
+            <div class="stat-value" id="st-hit">—</div>
+          </div>
+        </div>
+      </div>
+      <div class="card-foot" style="border-top:1px solid var(--border);flex-direction:column;align-items:stretch;gap:10px">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div style="flex:1">
+            <div class="tip-title" style="font-size:12.5px">Git 命令行代理</div>
+            <div class="tip-text" style="font-size:11.5px">让 <code>git clone</code> 走加速通道</div>
+          </div>
+          <button class="btn-ghost" id="btn-git">开启</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 验证 -->
+  <section class="verify">
+    <div class="verify-msg" id="verify-msg">
+      <strong>尚未验证。</strong> 开启加速后，点击右侧按钮实测一次端到端连通性。
+    </div>
+    <button class="btn btn-secondary" id="btn-verify">测试连通</button>
+  </section>
+
+  <!-- 文献资源导航 -->
+  <section class="card" style="margin-top:18px">
+    <div class="card-head">
+      <h2>文献资源导航</h2>
+      <span class="hint">标记「已加速」的站点走本工具优选通道</span>
+    </div>
+
+    <div class="res-group">
+      <div class="res-group-title">全文获取 · 免费开放</div>
+      <div class="res-grid">
+        <a class="res" href="https://www.ncpssd.org" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">国家哲学社会科学文献中心</span><span class="res-tag">免费</span></div>
+          <div class="res-desc">注册即用，中文社科期刊全文 + 部分外文资源，国内直连 66ms</div>
+        </a>
+        <a class="res" href="https://core.ac.uk" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">CORE 开放论文库</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">聚合全球开放获取论文全文，覆盖 2 亿+ 篇</div>
+        </a>
+        <a class="res" href="https://www.doaj.org" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">DOAJ 开放期刊目录</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">纯开放获取期刊检索，收录约 2 万种期刊</div>
+        </a>
+        <a class="res" href="https://arxiv.org" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">arXiv 预印本</span><span class="res-tag">直连良好</span></div>
+          <div class="res-desc">数理、计算机、生物预印本，本机实测 189ms</div>
+        </a>
+        <a class="res" href="https://pubmed.ncbi.nlm.nih.gov" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">PubMed 生物医学</span><span class="res-tag">直连良好</span></div>
+          <div class="res-desc">摘要免费全文链接，本机实测 110ms</div>
+        </a>
+        <a class="res" href="https://www.biorxiv.org" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">bioRxiv / medRxiv</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">生物学与临床医学预印本，原本 1.7s 已优化</div>
+        </a>
+      </div>
+    </div>
+
+    <div class="res-group">
+      <div class="res-group-title">GitHub · 开发入口</div>
+      <div class="res-grid">
+        <a class="res" href="https://github.com" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">GitHub 主站</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">代码托管、Issue、Pull Request，GitHub 全站入口</div>
+        </a>
+        <a class="res" href="https://docs.github.com" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">GitHub Docs</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">官方文档：Actions、Pages、API、Copilot</div>
+        </a>
+        <a class="res" href="https://docs.github.com/zh/rest" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">GitHub REST API</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">接口文档与调试入口，按资源查端点</div>
+        </a>
+        <a class="res" href="https://github.com/trending" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">GitHub Trending</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">当日热门仓库与开发者动态，点开即看</div>
+        </a>
+      </div>
+    </div>
+
+    <div class="res-group">
+      <div class="res-group-title">机构权限 · 用校园账号</div>
+      <div class="res-grid">
+        <a class="res" href="https://www.carsi.edu.cn" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">CARSI 校外访问</span><span class="res-tag">推荐</span></div>
+          <div class="res-desc">高校师生用校园账号在校外直接访问学校订阅的数据库，无需 VPN</div>
+        </a>
+        <a class="res" href="https://www.nlc.cn" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">中国国家图书馆</span><span class="res-tag">读者卡</span></div>
+          <div class="res-desc">办理读者卡后可远程访问部分外文数据库与电子期刊</div>
+        </a>
+        <a class="res" href="https://www.cnki.net" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">中国知网</span><span class="res-tag paid">需订阅</span></div>
+          <div class="res-desc">中文文献主力库，多数高校已购机构权限</div>
+        </a>
+        <a class="res" href="https://www.wanfangdata.com.cn" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">万方数据</span><span class="res-tag paid">需订阅</span></div>
+          <div class="res-desc">学位论文与期刊，与知网互补</div>
+        </a>
+      </div>
+    </div>
+
+    <div class="res-group">
+      <div class="res-group-title">期货 · 农业报告</div>
+      <div class="res-grid">
+        <a class="res" href="https://esmis.nal.usda.gov/" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">USDA 报告总库 ESMIS</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">找不到报告就进这里：全部 USDA 报告按日期归档，原 Cornell 存档已并入</div>
+        </a>
+        <a class="res" href="https://www.usda.gov/oce/commodity/wasde" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">WASDE 供需报告</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">每月 10–12 日 12:00 ET 发布，同页取 PDF / Excel / XML</div>
+        </a>
+        <a class="res" href="https://www.nass.usda.gov/publications/reports-by-release-day" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">NASS 报告目录（按发布日）</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">作物产量、库存、面积、进度全在这张表里，按报告名首字母查</div>
+        </a>
+        <a class="res" href="https://www.nass.usda.gov/data-and-statistics/calendar/release-calendar" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">发布日历（哪天出什么）</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">本月排期与历史月份，标注 ET 发布时间（北京时间 = ET + 13 小时，夏令时 +12）</div>
+        </a>
+        <a class="res" href="https://quickstats.nass.usda.gov/" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">Quick Stats 数据库</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">要数字不要 PDF 时用这个，按州/作物/年份直接出表</div>
+        </a>
+        <a class="res" href="https://apps.fas.usda.gov/psdonline/app/index.html" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">PSD 全球供需平衡表</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">国别产量 / 消费 / 库存 / 贸易，可导 CSV，做平衡表推演的主力</div>
+        </a>
+        <a class="res" href="https://apps.fas.usda.gov/esrqs/#/reports" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">出口销售周报查询</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">每周四 08:30 ET 更新，大豆玉米小麦分国别签约与装船</div>
+        </a>
+        <a class="res" href="https://www.barchart.com/futures" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">Barchart 行情</span><span class="res-tag">直连良好</span></div>
+          <div class="res-desc">CBOT 农产品报价与图表，报告发布瞬间看反应比翻 PDF 快</div>
+        </a>
+      </div>
+    </div>
+
+    <div class="res-group">
+      <div class="res-group-title">检索发现 · 找论文用</div>
+      <div class="res-grid">
+        <a class="res" href="https://xueshu.baidu.com" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">百度学术</span><span class="res-tag">免费</span></div>
+          <div class="res-desc">中文文献检索入口，可跨库找免费全文链接</div>
+        </a>
+        <a class="res" href="https://openalex.org" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">OpenAlex</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">开放学术知识图谱，2.5 亿条记录，可查引用关系</div>
+        </a>
+        <a class="res" href="https://www.crossref.org" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">Crossref</span><span class="res-tag accel">已加速</span></div>
+          <div class="res-desc">DOI 元数据权威源，查期刊、卷期、引用格式</div>
+        </a>
+        <a class="res" href="https://www.zgbk.com" target="_blank" rel="noopener">
+          <div class="res-head"><span class="res-name">中国大百科全书</span><span class="res-tag">免费</span></div>
+          <div class="res-desc">权威百科，做事实核查与概念定义的首选</div>
+        </a>
+      </div>
+    </div>
+
+    <div class="card-foot" style="display:block;line-height:1.6">
+      <span class="hint" style="font-size:11.5px;color:var(--text-3)">
+        读外文文献可用国内大模型辅助：DeepSeek（deepseek.com）、Kimi（kimi.moonshot.cn）、
+        通义千问（tongyi.com）、豆包（doubao.com），均可直连，适合做速读、翻译与综述初筛。
+      </span>
+    </div>
+  </section>
+
+  <!-- 说明与排错 -->
+  <section class="card tips">
+    <div class="card-head"><h2>使用说明与已知限制</h2></div>
+
+    <div class="tip-item">
+      <div class="tip-icon i">1</div>
+      <div>
+        <div class="tip-title">工作原理</div>
+        <div class="tip-text">
+          通过 DoH 获取目标域名的真实 IP，并发 TLS 握手测速后选出延迟最低的节点，再以 HTTP CONNECT 隧道方式直连。
+          TLS 由浏览器与站点端到端完成，<strong>本工具看不到也不解密任何流量</strong>，因此无需安装根证书。
+        </div>
+      </div>
+    </div>
+
+    <div class="tip-item">
+      <div class="tip-icon w">!</div>
+      <div>
+        <div class="tip-title">已知限制：raw.githubusercontent.com 无法加速</div>
+        <div class="tip-text">
+          该域名在当前网络下按 SNI 被定向阻断，换任何 IP 都会在 TLS 握手阶段被重置，属链路层限制，非本工具可解。
+          访问 raw 文件请改用 CDN 镜像：<code>https://cdn.jsdelivr.net/gh/用户/仓库@分支/路径</code>。
+        </div>
+      </div>
+    </div>
+
+    <div class="tip-item">
+      <div class="tip-icon g">✓</div>
+      <div>
+        <div class="tip-title">不影响其他网站</div>
+        <div class="tip-text">
+          仅 GitHub 与上列文献站点走优选通道，其余流量按系统 DNS 原样透传。
+          若开启后其他网站异常，请先退出程序，程序会自动还原代理设置。
+        </div>
+      </div>
+    </div>
+
+    <div class="tip-item">
+      <div class="tip-icon i">2</div>
+      <div>
+        <div class="tip-title">浏览器没反应？</div>
+        <div class="tip-text">
+          系统代理变更后，部分浏览器需重启才能生效。Chrome / Edge 通常会在数十秒内自动跟随系统设置；若仍无效，请完全退出浏览器后重开。
+        </div>
+      </div>
+    </div>
+
+    <div class="tip-item">
+      <div class="tip-icon g">✓</div>
+      <div>
+        <div class="tip-title">关闭窗口 = 完全退出</div>
+        <div class="tip-text">
+          点右上角 ×、按 Alt+F4、或点「退出程序」，三种方式效果相同：自动关闭加速、还原系统代理与 Git 配置、结束后台进程，不残留任何设置。
+          除非在任务管理器里强制结束进程，才可能出现残留；届时手动关闭
+          <code>设置 → 网络和 Internet → 代理 → 使用代理服务器</code> 即可恢复，重新打开程序也会自动修复。
+        </div>
+      </div>
+    </div>
+
+    <div class="tip-item">
+      <div class="tip-icon i">3</div>
+      <div>
+        <div class="tip-title">能加速什么，不能加速什么</div>
+        <div class="tip-text">
+          本工具做的是<strong>「在多个 IP 中挑最快的那个」</strong>，前提是该域名本身可连通、只是连接质量差。<br>
+          <strong>能加速</strong>：GitHub 全站（主站 / API / 源码包 / Release）；
+          16 个实测偏慢的文献站点（bioRxiv、medRxiv、Frontiers、PLOS、DOAJ、CORE、OpenAlex、
+          Crossref、PNAS、ACM DL、Taylor &amp; Francis、剑桥、NEJM、BMJ、ASCE、ProQuest）；
+          USDA 系报告站（WASDE、NASS、Quick Stats、ERS、FAS）。<br>
+          <strong>不能加速</strong>：Google、维基百科、YouTube、Semantic Scholar、HuggingFace、CME 芝商所等——
+          这些域名在当前网络下 DNS 即被污染、TLS 握手被重置，换任何 IP 都无效。
+          本工具不改变网络的连通性边界，也不做任何翻墙用途。上方的资源导航提供了可直连的替代入口。
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<div id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>

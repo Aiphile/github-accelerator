@@ -1,0 +1,19 @@
+# 本地运行时（Node、浏览器配置、日志、状态、快捷方式）
+runtime/
+
+# 运行/调试生成物
+*.log
+*.lnk
+pid.txt
+state.json
+
+# 凭据与密钥：防止误传
+.env
+.env.*
+*.key
+*.pem
+*.p12
+secrets*
+keys.json
+credentials.json
+token*.txt

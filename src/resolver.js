@@ -1,0 +1,286 @@
+'use strict';
+// DoH 解析 + IP 并发测速优选 + 缓存
+const https = require('https');
+const tls = require('tls');
+const dns = require('dns');
+
+const CFG = require('./config');
+
+const ACADEMIC = CFG.ACADEMIC_SUFFIXES || [];
+function isAcademicHost(host) {
+  const h = String(host || '').toLowerCase();
+  return ACADEMIC.some((s) => h === s || h.endsWith('.' + s));
+}
+
+// 通配证书覆盖但后端不同的子域：不允许跨域名共享 IP
+const FAMILY_EXCLUDE = CFG.CERT_FAMILY_EXCLUDE || [];
+function isFamilyExcluded(host) {
+  const h = String(host || '').toLowerCase();
+  return FAMILY_EXCLUDE.some((s) => h === s || h.endsWith('.' + s));
+}
+
+// 需要补充 Cloudflare 同族候选的站点
+const CDN_POOL_FOR = CFG.CDN_POOL_FOR || [];
+function isCdnPoolHost(host) {
+  const h = String(host || '').toLowerCase();
+  return CDN_POOL_FOR.some((s) => h === s || h.endsWith('.' + s));
+}
+
+// 并发受限的 map
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const n = Math.max(1, Math.min(limit, items.length));
+  const workers = Array.from({ length: n }, async () => {
+    for (;;) {
+      const i = cursor++;
+      if (i >= items.length) return;
+      try { results[i] = await fn(items[i], i); }
+      catch (e) { results[i] = { ok: false, err: e.code || e.message }; }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function dohQuery(host, provider, timeout = 6000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    const req = https.get(
+      provider.url(encodeURIComponent(host)),
+      { headers: { Accept: 'application/dns-json' }, timeout },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => {
+          try {
+            const j = JSON.parse(body);
+            const ips = (j.Answer || [])
+              .filter((a) => a.type === 1 && /^\d+\.\d+\.\d+\.\d+$/.test(a.data))
+              .map((a) => a.data);
+            done([...new Set(ips)]);
+          } catch { done([]); }
+        });
+      }
+    );
+    req.on('error', () => done([]));
+    req.on('timeout', () => { req.destroy(); done([]); });
+  });
+}
+
+// TLS 握手测速 + 三步校验：
+//   1) 证书有效性（rejectUnauthorized + servername）
+//   2) 后端正确性：发一个 HEAD 探测，被判定为错误服务（400/421）的节点直接淘汰
+// 为什么需要第 2 步：*.github.com 是通配证书，用 api 前端的 IP 去连 github.com
+// 证书校验能通过，服务端却返回 400 Bad Request（实测 20.205.243.165 / .168）。
+// 只靠证书会挑出「合法但错误」的节点，用户看到的是打不开的页面。
+const BACKEND_CHECK_TIMEOUT = 2500;
+const PROBE_PATHS = CFG.PROBE_PATH || {};
+
+function probeIP(ip, host, timeout = CFG.PROBE_TIMEOUT) {
+  return new Promise((resolve) => {
+    const t0 = process.hrtime.bigint();
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+    const sock = tls.connect(
+      { host: ip, port: 443, servername: host, timeout, rejectUnauthorized: true },
+      () => {
+        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+        if (!sock.authorized) {
+          sock.destroy();
+          return done({ ip, ok: false, ms: -1, err: 'CERT_INVALID' });
+        }
+        const proto = sock.getProtocol();
+
+        // 后端校验：只有明确收到 400 / 421 才判定为错误服务；
+        // 超时或无响应一律放行（很多站点不支持 HEAD，不能因此误杀）
+        let buf = '';
+        let finished = false;
+        const close = (wrongBackend) => {
+          if (finished) return;
+          finished = true;
+          sock.destroy();
+          done(wrongBackend
+            ? { ip, ok: false, ms: -1, err: 'WRONG_BACKEND' }
+            : { ip, ok: true, ms: Math.round(ms), proto });
+        };
+
+        // 关键域名走严格模式：探一个该后端必须能正确响应的路径
+        const probePath = PROBE_PATHS[host];
+        const strict = typeof probePath === 'string';
+
+        sock.setEncoding('latin1');
+        sock.on('data', (d) => {
+          buf += d;
+          const idx = buf.indexOf('\r\n');
+          if (idx > 0) {
+            const code = parseInt(buf.slice(0, idx).split(' ')[1], 10) || 0;
+            if (strict) {
+              // 只认 2xx（405 = 路由存在但 HEAD 不被支持）。
+              // 不能放行 3xx：错误后端对 codeload 的 zip 路径会 301 跳回 github.com，
+              // 看着像"正常重定向"，实际拿不到文件。实测确认。
+              close(!((code >= 200 && code < 300) || code === 405));
+            } else {
+              close(code === 400 || code === 421);
+            }
+          }
+        });
+        sock.setTimeout(BACKEND_CHECK_TIMEOUT, () => close(false));
+        try {
+          sock.write(
+            `HEAD ${probePath || '/'} HTTP/1.1\r\nHost: ${host}\r\n` +
+            'User-Agent: Mozilla/5.0 (compatible; AcceleratorProbe/1.0)\r\n' +
+            'Accept: */*\r\nConnection: close\r\n\r\n'
+          );
+        } catch { close(false); }
+      }
+    );
+    sock.on('error', (e) => { sock.destroy(); done({ ip, ok: false, ms: -1, err: e.code || e.message }); });
+    sock.on('timeout', () => { sock.destroy(); done({ ip, ok: false, ms: -1, err: 'TIMEOUT' }); });
+  });
+}
+
+class Resolver {
+  constructor() {
+    this.cache = new Map();     // host -> { ip, ms, at, ok, candidates, errors }
+    this.inflight = new Map();  // host -> Promise，防止并发重复解析
+    this.stats = { queries: 0, hits: 0, misses: 0 };
+    this.timer = null;
+  }
+
+  isStale(entry) {
+    if (!entry) return true;
+    // 失败结果短缓存：避免一次网络抖动导致该域名在长时间内不可用
+    const ttl = entry.ok ? CFG.CACHE_TTL : (CFG.FAIL_TTL || 30000);
+    return Date.now() - entry.at > ttl;
+  }
+
+  // 收集候选 IP：系统 DNS + DoH 双源 + 种子 + 证书族共享池
+  async collectCandidates(host) {
+    const found = new Set();
+
+    // 系统 DNS 结果优先入池：它是「本机能通」的既有证据。
+    // 对未被污染的域名（如 codeload.github.com），它通常就是正确的前端 IP；
+    // 即使答案被污染，后续的证书校验也会把它淘汰。
+    try {
+      const { address } = await dns.promises.lookup(host, { family: 4 });
+      if (address) found.add(address);
+    } catch { /* 解析失败则忽略，靠 DoH 兜底 */ }
+
+    const seeds = CFG.SEED_IPS[host] || [];
+    seeds.forEach((ip) => found.add(ip));
+
+    const lists = await Promise.all(
+      CFG.DOH_PROVIDERS.map((p) => dohQuery(host, p).catch(() => []))
+    );
+    lists.flat().forEach((ip) => found.add(ip));
+
+    // 证书族回退：同 SAN 证书域的 IP 可互相服务
+    // 例外：通配证书覆盖但后端不同的子域（api / codeload 等），共享 IP 会导致 400
+    const family = Object.keys(CFG.CERT_FAMILY || {})
+      .sort((a, b) => b.length - a.length)
+      .find((f) => host === f || host.endsWith('.' + f));
+    if (family && !isFamilyExcluded(host)) {
+      (CFG.CERT_FAMILY[family] || []).forEach((ip) => found.add(ip));
+    }
+
+    // CDN 同族池：Cloudflare 按 SNI 路由，补充候选以提高命中优质节点的概率
+    if (isCdnPoolHost(host)) {
+      ((CFG.CDN_POOLS || {}).cloudflare || []).forEach((ip) => found.add(ip));
+    }
+
+    return [...found].slice(0, CFG.MAX_CANDIDATES);
+  }
+
+  async resolveHost(host) {
+    this.stats.queries++;
+    const candidates = await this.collectCandidates(host);
+    if (!candidates.length) {
+      const entry = { ip: null, ms: -1, at: Date.now(), ok: false, candidates: [], reason: 'NO_CANDIDATE' };
+      this.cache.set(host, entry);
+      return entry;
+    }
+
+    const results = await mapLimit(candidates, CFG.PROBE_CONCURRENCY, (ip) => probeIP(ip, host));
+    let good = results.filter((r) => r && r.ok).sort((a, b) => a.ms - b.ms);
+
+    // 二次探测（仅资料站点）：跨境 Azure 边缘首次握手偶发超时，
+    // 实测同一 IP 先 TIMEOUT、半分钟后 660ms 正常。一次抖动不该把域名判死 30 秒。
+    // GitHub 系不走这条路 —— 它有直连/优选多级兜底，且首屏对延迟敏感。
+    if (!good.length && isAcademicHost(host) && CFG.RETRY_ON_FAIL !== false) {
+      const slow = CFG.RETRY_TIMEOUT || CFG.PROBE_TIMEOUT * 2;
+      const retry = await mapLimit(candidates, 4, (ip) => probeIP(ip, host, slow));
+      good = retry.filter((r) => r && r.ok).sort((a, b) => a.ms - b.ms);
+      if (good.length) {
+        console.log(`[优选] ${host} 二次探测成功 -> ${good[0].ip} (${good[0].ms}ms)`);
+      }
+    }
+
+    const entry = good.length
+      ? { ip: good[0].ip, ms: good[0].ms, at: Date.now(), ok: true, candidates: good, reason: 'OK' }
+      : { ip: null, ms: -1, at: Date.now(), ok: false, candidates: [], reason: 'ALL_FAILED',
+          errors: results.map((r) => `${r.ip}:${r.err}`).slice(0, 6) };
+
+    this.cache.set(host, entry);
+    if (entry.ok) console.log(`[优选] ${host} -> ${entry.ip} (${entry.ms}ms, ${good.length}/${candidates.length} 可用)`);
+    else console.log(`[优选] ${host} 无可达 IP (${entry.reason})`);
+    return entry;
+  }
+
+  // 对外接口：带缓存 + 单飞（同一域名并发只解析一次）
+  async pick(host) {
+    const cached = this.cache.get(host);
+    if (cached && !this.isStale(cached)) { this.stats.hits++; return cached; }
+
+    this.stats.misses++;
+    if (this.inflight.has(host)) return this.inflight.get(host);
+
+    const p = this.resolveHost(host).finally(() => this.inflight.delete(host));
+    this.inflight.set(host, p);
+    return p;
+  }
+
+  // 只读缓存：有未过期的结果就返回，没有返回 null（绝不触发测速）
+  // 用途：资料站点首屏不愿为测速等待，用它做「有就用、没有就算」的判定
+  peek(host) {
+    const cached = this.cache.get(host);
+    if (cached && !this.isStale(cached)) return cached;
+    return null;
+  }
+
+  // 强制重新测速
+  async refresh(host) {
+    this.cache.delete(host);
+    return this.pick(host);
+  }
+
+  async refreshAll() {
+    // 预热 GitHub 种子域名 + 刷新所有已缓存域名（含访问过的学术站点）
+    const hosts = new Set([...Object.keys(CFG.SEED_IPS), ...this.cache.keys()]);
+    return mapLimit([...hosts], 3, (h) => this.refresh(h));
+  }
+
+  snapshot() {
+    const out = {};
+    for (const [host, e] of this.cache) {
+      out[host] = { ip: e.ip, ms: e.ms, ok: e.ok, age: Date.now() - e.at, reason: e.reason };
+    }
+    return out;
+  }
+
+  startAutoRefresh(intervalMs = CFG.CACHE_TTL) {
+    this.stopAutoRefresh();
+    this.timer = setInterval(() => {
+      this.refreshAll().catch(() => {});
+    }, intervalMs);
+    if (this.timer.unref) this.timer.unref();
+  }
+
+  stopAutoRefresh() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+  }
+}
+
+module.exports = { Resolver, probeIP, dohQuery, mapLimit };

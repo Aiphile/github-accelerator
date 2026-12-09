@@ -1,0 +1,442 @@
+'use strict';
+// 入口：启动加速代理 + 本地控制面板 + 应用窗口
+//
+// 生命周期约定（用户视角）：
+//   双击快捷方式 → 界面自动弹出，加速自动开启
+//   关闭界面窗口 → 加速自动还原，进程自动退出，不留残留配置
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
+const { exec, spawn } = require('child_process');
+const CFG = require('./config');
+const { AcceleratorProxy } = require('./proxy');
+const sys = require('./sysproxy');
+const appwin = require('./appwindow');
+
+const WEB_DIR = path.join(__dirname, 'web');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+};
+
+const RT_DIR = path.join(CFG.ROOT, 'runtime');
+const PID_FILE = path.join(RT_DIR, 'pid.txt');
+
+// ---------------- 日志重定向 ----------------
+// 无窗口启动时 stdout 是无效句柄，直接写会抛错；统一落到 runtime/app.log 便于排查
+(function setupLog() {
+  // 只有显式要求时才输出到控制台；其余情况（含 conhost 无窗口启动）
+  // 一律写入文件，否则 stdout 是失效句柄，日志会全部丢失
+  if (process.env.ACCEL_CONSOLE === '1') return;
+  try {
+    if (!fs.existsSync(RT_DIR)) fs.mkdirSync(RT_DIR, { recursive: true });
+    const logFile = path.join(RT_DIR, 'app.log');
+    try {
+      if (fs.statSync(logFile).size > 512 * 1024) fs.renameSync(logFile, path.join(RT_DIR, 'app.old.log'));
+    } catch { /* 首次运行无文件 */ }
+    const stream = fs.createWriteStream(logFile, { flags: 'a' });
+    const hook = (s) => { try { stream.write(s); } catch { /* 忽略 */ } };
+    process.stdout.write = hook;
+    process.stderr.write = hook;
+    hook(`\n===== ${new Date().toLocaleString('zh-CN', { hour12: false })} 启动 pid=${process.pid} =====\n`);
+  } catch { /* 非致命 */ }
+})();
+
+const proxy = new AcceleratorProxy();
+
+function sendJSON(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let b = '';
+    req.on('data', (c) => { b += c; if (b.length > 1e6) req.destroy(); });
+    req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch { resolve({}); } });
+  });
+}
+
+// 用 Edge 打开外部网址（面板里的链接默认交给 Edge，而不是系统默认浏览器）
+function findEdge() {
+  const candidates = [];
+  const pf86 = process.env['PROGRAMFILES(X86)'] || '';
+  const pf64 = process.env.ProgramW6432 || process.env.PROGRAMFILES || '';
+  if (pf86) candidates.push(path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  if (pf64) candidates.push(path.join(pf64, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  candidates.push('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe');
+  candidates.push('C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe');
+  for (const p of candidates) {
+    try { if (fs.existsSync(p)) return p; } catch { /* 继续 */ }
+  }
+  return null;
+}
+
+function openInEdge(url) {
+  if (!/^https?:\/\//i.test(url)) throw new Error('仅支持 http/https 链接');
+  const edge = findEdge();
+  if (!edge) throw new Error('未找到 Edge 浏览器');
+  const child = spawn(edge, [url], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.on('error', () => { /* 忽略：Edge 已在运行时会由它接管 */ });
+  child.unref();
+  return true;
+}
+
+function serveStatic(req, res) {
+  let rel = decodeURIComponent(req.url.split('?')[0]);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const file = path.join(WEB_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  if (!file.startsWith(WEB_DIR)) { res.writeHead(403).end('Forbidden'); return; }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not Found'); return; }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+    });
+    res.end(data);
+  });
+}
+
+// 通过本地代理实际访问 github.com，测量端到端延迟
+function testThroughProxy(host = 'github.com', port = 443) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const sock = net.connect({ host: CFG.PROXY_HOST, port: CFG.PROXY_PORT });
+    let done = false;
+    const finish = (ok, stage, extra = {}) => {
+      if (done) return;
+      done = true;
+      try { sock.destroy(); } catch { /* 忽略 */ }
+      resolve({ ok, ms: Date.now() - t0, stage, ...extra });
+    };
+    sock.setTimeout(10000, () => finish(false, 'TIMEOUT'));
+    sock.on('error', (e) => finish(false, e.code || 'ERR'));
+    sock.on('connect', () => {
+      sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`);
+    });
+    sock.on('data', (buf) => {
+      const head = buf.toString('latin1');
+      if (head.startsWith('HTTP/1.1 200')) finish(true, 'TUNNEL_OK');
+      else finish(false, head.split('\r\n')[0] || 'BAD_RESPONSE');
+    });
+  });
+}
+
+async function buildStatus() {
+  const alive = await sys.checkProxyAlive(CFG.PROXY_HOST, CFG.PROXY_PORT);
+  const systemProxy = sys.getSystemProxy();
+  const gitProxy = sys.getGitProxy();
+  return {
+    ok: true,
+    version: '1.3.1',
+    node: process.version,
+    platform: process.platform,
+    window: { alive: appwin.isAlive() },
+    proxy: {
+      running: alive,
+      host: CFG.PROXY_HOST,
+      port: CFG.PROXY_PORT,
+      uptime: proxy.stats.startedAt ? Date.now() - proxy.stats.startedAt : 0,
+    },
+    system: systemProxy,
+    git: gitProxy,
+    stats: {
+      total: proxy.stats.total,
+      active: proxy.stats.active,
+      accelerated: proxy.stats.accelerated,
+      passthrough: proxy.stats.passthrough,
+      failed: proxy.stats.failed,
+      bytesUp: proxy.stats.bytesUp,
+      bytesDown: proxy.stats.bytesDown,
+    },
+    resolver: {
+      queries: proxy.resolver.stats.queries,
+      hits: proxy.resolver.stats.hits,
+      misses: proxy.resolver.stats.misses,
+      servers: proxy.resolver.snapshot(),
+    },
+    logs: proxy.stats.recent.slice(-15),
+    limited: CFG.LIMITED_DOMAINS,
+  };
+}
+
+const routes = {
+  'GET /api/status': async (req, res) => sendJSON(res, 200, await buildStatus()),
+
+  // 前端心跳：窗口活着就一直在发，停了就说明界面被关了
+  'POST /api/heartbeat': async (req, res) => {
+    appwin.beat();
+    sendJSON(res, 200, { ok: true });
+  },
+
+  'POST /api/proxy/on': async (req, res) => {
+    if (!(await sys.checkProxyAlive(CFG.PROXY_HOST, CFG.PROXY_PORT))) {
+      return sendJSON(res, 500, { ok: false, error: '本地代理未运行' });
+    }
+    await sys.enableSystemProxy(CFG.PROXY_HOST, CFG.PROXY_PORT);
+    sendJSON(res, 200, { ok: true, system: await sys.getSystemProxy() });
+  },
+
+  'POST /api/proxy/off': async (req, res) => {
+    const r = await sys.disableSystemProxy();
+    sendJSON(res, 200, { ok: true, system: r });
+  },
+
+  'POST /api/git/on': async (req, res) => {
+    await sys.enableGitProxy(CFG.PROXY_HOST, CFG.PROXY_PORT);
+    sendJSON(res, 200, { ok: true, git: await sys.getGitProxy() });
+  },
+
+  'POST /api/git/off': async (req, res) => {
+    await sys.disableGitProxy();
+    sendJSON(res, 200, { ok: true, git: await sys.getGitProxy() });
+  },
+
+  'POST /api/refresh': async (req, res) => {
+    const body = await readBody(req);
+    if (body.host) {
+      const e = await proxy.resolver.refresh(body.host);
+      return sendJSON(res, 200, { ok: true, host: body.host, entry: e });
+    }
+    await proxy.resolver.refreshAll();
+    sendJSON(res, 200, { ok: true, servers: proxy.resolver.snapshot() });
+  },
+
+  'POST /api/test': async (req, res) => {
+    // 同时验证两类通道：GitHub 主站 + 一个学术站点
+    const [gh, ac] = await Promise.all([
+      testThroughProxy('github.com'),
+      testThroughProxy('www.pnas.org'),
+    ]);
+    sendJSON(res, 200, { ...gh, academic: { host: 'www.pnas.org', ...ac } });
+  },
+
+  'POST /api/open': async (req, res) => {
+    const body = await readBody(req);
+    try {
+      openInEdge(body.url);
+      sendJSON(res, 200, { ok: true });
+    } catch (e) {
+      sendJSON(res, 400, { ok: false, error: e.message });
+    }
+  },
+
+  'POST /api/shutdown': async (req, res) => {
+    sendJSON(res, 200, { ok: true });
+    setTimeout(() => shutdown('USER_QUIT'), 200);
+  },
+
+  // 开机自启：查询当前是否开启
+  'GET /api/autostart': async (req, res) => {
+    sendJSON(res, 200, { enabled: getAutostart() });
+  },
+
+  // 开机自启：开 / 关（body: { enabled: true|false }）
+  'POST /api/autostart': async (req, res) => {
+    const body = await readBody(req);
+    try {
+      const enabled = setAutostart(!!body.enabled);
+      sendJSON(res, 200, { ok: true, enabled });
+    } catch (e) {
+      sendJSON(res, 500, { ok: false, error: e.message });
+    }
+  },
+};
+
+const web = http.createServer(async (req, res) => {
+  const url = req.url.split('?')[0];
+  const key = `${req.method} ${url}`;
+  if (routes[key]) {
+    try { await routes[key](req, res); }
+    catch (e) { sendJSON(res, 500, { ok: false, error: e.message }); }
+    return;
+  }
+  if (url.startsWith('/api/')) return sendJSON(res, 404, { ok: false, error: 'Not Found' });
+  serveStatic(req, res);
+});
+
+// ---------------- 退出：还原一切 ----------------
+let quitting = false;
+async function shutdown(reason) {
+  if (quitting) return;
+  quitting = true;
+  console.log(`[exit] 退出原因: ${reason}，正在还原系统设置...`);
+  appwin.stop();
+  // 必须串行：两个还原函数各自「读 state → 改 → 写 state」，
+  // 并行会互相覆盖，导致某一份备份丢失、配置残留
+  await sys.disableSystemProxy().catch(() => {});
+  await sys.disableGitProxy().catch(() => {});
+  try { await proxy.close(); } catch { /* 忽略 */ }
+  try { fs.unlinkSync(PID_FILE); } catch { /* 忽略 */ }
+  console.log('[exit] 已还原，退出');
+  setTimeout(() => process.exit(0), 100);
+}
+
+// ---------------- 单实例检查 ----------------
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: CFG.PROXY_HOST, port });
+    const done = (v) => { try { s.destroy(); } catch { /* 忽略 */ } resolve(v); };
+    s.setTimeout(800, () => done(false));
+    s.on('connect', () => done(true));
+    s.on('error', () => done(false));
+  });
+}
+
+// 清理上次异常退出（断电 / 强杀 / 崩溃）留下的代理配置
+// 调用时机在单实例检查之后：此刻端口一定没有监听，所以「代理指向本程序」必然是残留
+async function recoverStale() {
+  try {
+    await sys.refreshSystemProxy().catch(() => {});
+    const cur = sys.getSystemProxy();
+    const st = sys.loadState();
+    const pointsToUs = cur.enable && cur.server === `${CFG.PROXY_HOST}:${CFG.PROXY_PORT}`;
+    const hasBackup = st.sysProxyBackup !== undefined || st.gitProxyBackup !== undefined;
+    if (!pointsToUs && !hasBackup) return;
+
+    console.log('[recover] 检测到上次异常退出残留，正在修复（避免断网）');
+    if (pointsToUs) {
+      // 关键：此时代理指向一个没人监听的端口，等于全系统断网。
+      // 不依赖备份文件，直接强制清空，保证用户立刻能上网
+      await sys.forceClearSystemProxy().catch(() => {});
+    } else if (st.sysProxyBackup !== undefined) {
+      await sys.disableSystemProxy().catch(() => {});
+    }
+    if (st.gitProxyBackup !== undefined) await sys.disableGitProxy().catch(() => {});
+  } catch { /* 非致命 */ }
+}
+
+function openFallbackBrowser(url) {
+  const cmd = process.platform === 'win32'
+    ? `start "" "${url}"`
+    : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+  exec(cmd, { windowsHide: true }, () => {});
+}
+
+// 打开控制面板窗口。生命周期约定：关窗 = 停止加速并退出进程，后台不残留。
+function openPanelWindow() {
+  const url = `http://${CFG.PROXY_HOST}:${CFG.WEB_PORT}`;
+  const r = appwin.launch(url, (reason) => {
+    if (reason === 'WINDOW_CLOSED') shutdown('WINDOW_CLOSED');
+    else if (reason === 'HEARTBEAT_TIMEOUT') shutdown('HEARTBEAT_TIMEOUT');
+    else {
+      console.log('[window] 应用窗口启动失败:', reason, '→ 改用默认浏览器');
+      openFallbackBrowser(url);
+    }
+  });
+  if (!r.ok) {
+    console.log('[window] 未找到可用浏览器:', r.reason, '→ 改用默认浏览器');
+    openFallbackBrowser(url);
+  } else {
+    console.log('[window] 应用窗口已打开:', r.exe);
+  }
+}
+
+// ---------------- 开机自启（可选开关） ----------------
+// 机制：程序目录下预置一个自启模板 .lnk（runtime/autostart.lnk），
+// 「开启」= 把模板复制到 Windows 启动文件夹，「关闭」= 删除启动文件夹里的 .lnk。
+// 纯文件复制/删除，node 原生完成，不依赖 Python / COM / PowerShell，零权限要求。
+const AUTOSTART_NAME = '网络加速器.lnk';
+function autostartDir() {
+  const appdata = process.env.APPDATA || '';
+  return path.join(appdata, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+}
+function autostartTemplate() {
+  return path.join(RT_DIR, 'autostart.lnk');
+}
+function autostartLink() {
+  return path.join(autostartDir(), AUTOSTART_NAME);
+}
+function getAutostart() {
+  try { return fs.existsSync(autostartLink()); } catch { return false; }
+}
+function setAutostart(enabled) {
+  const link = autostartLink();
+  if (enabled) {
+    const tpl = autostartTemplate();
+    if (!fs.existsSync(tpl)) throw new Error('自启模板缺失，请重新生成');
+    fs.copyFileSync(tpl, link);
+  } else {
+    try { fs.unlinkSync(link); } catch { /* 已不存在 */ }
+  }
+  return getAutostart();
+}
+
+(async () => {
+  console.log('网络加速器 v1.3.1  (GitHub + 学术文献 + USDA 报告)');
+
+  // 已有实例在运行：不再启动第二份，避免两份实例互相覆盖代理配置
+  if (await portInUse(CFG.WEB_PORT)) {
+    console.log('[skip] 检测到已有实例在运行，本进程退出');
+    process.exit(0);
+  }
+
+  await recoverStale();
+
+  try {
+    if (!fs.existsSync(RT_DIR)) fs.mkdirSync(RT_DIR, { recursive: true });
+    fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
+  } catch { /* 非致命 */ }
+
+  sys.init();
+
+  await proxy.listen();
+  proxy.resolver.startAutoRefresh();
+
+  setInterval(() => {
+    sys.refreshSystemProxy().catch(() => {});
+    sys.refreshGitProxy().catch(() => {});
+  }, 60000).unref();
+
+  // 预热优选，让用户打开面板时数据已经在了
+  proxy.resolver.refreshAll().catch(() => {});
+
+  // 学术站点预热：只挑最常用的几个后台测，不阻塞启动。
+  // 这样首次访问这些站点时缓存已热，不必等待测速。
+  const WARM_HOSTS = ['www.pnas.org', 'www.biorxiv.org', 'dl.acm.org', 'www.cambridge.org',
+    'www.nejm.org', 'www.tandfonline.com', 'www.frontiersin.org', 'core.ac.uk',
+    'www.ers.usda.gov', 'www.nass.usda.gov', 'quickstats.nass.usda.gov', 'apps.fas.usda.gov'];
+  setTimeout(() => {
+    WARM_HOSTS.reduce((chain, h) => chain.then(() => proxy.resolver.pick(h).catch(() => {})),
+      Promise.resolve());
+  }, 3000).unref();
+
+  await new Promise((resolve) => web.listen(CFG.WEB_PORT, CFG.PROXY_HOST, resolve));
+  const url = `http://${CFG.PROXY_HOST}:${CFG.WEB_PORT}`;
+  console.log(`[web] 面板地址: ${url}`);
+
+  // ---- 自动开启加速 ----
+  // 先同步读一次真实代理设置，确保「原配置备份」是准确的，再动手写
+  await sys.refreshSystemProxy().catch(() => {});
+  await sys.refreshGitProxy().catch(() => {});
+  try {
+    await sys.enableSystemProxy(CFG.PROXY_HOST, CFG.PROXY_PORT);
+    console.log('[auto] 系统代理已开启');
+  } catch (e) {
+    console.log('[auto] 系统代理开启失败:', e.message);
+  }
+  try {
+    await sys.enableGitProxy(CFG.PROXY_HOST, CFG.PROXY_PORT);
+    console.log('[auto] Git 代理已开启');
+  } catch (e) {
+    console.log('[auto] Git 代理开启失败（可能未安装 Git）:', e.message);
+  }
+
+  // ---- 打开应用窗口 ----
+  openPanelWindow();
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  // 兜底：任何未捕获异常都要还原系统设置，否则用户上网会断
+  process.on('uncaughtException', (e) => {
+    console.log('[fatal]', e && e.stack || e);
+    shutdown('UNCAUGHT');
+  });
+})();
