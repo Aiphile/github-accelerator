@@ -22,6 +22,7 @@ Please report security issues privately via **Security → Report a vulnerabilit
 发布前已运行三项独立扫描：发布前脱敏体检（publish-preflight）、隐私审核（preflight-privacy-leak-audit）与上线审计（launch-audit）。命中项逐条核验结论如下：
 
 - `src/config.js` 与 `src/resolver.js` 中的公网 IP 是目标服务的公开边缘节点：GitHub / Azure（20.x、140.82.x）、GitHub Pages（185.199.x）、Cloudflare anycast（104.x、162.159.x、188.114.x、172.67.x）以及 USDA NASS 政府云（20.140.x 段）。它们作为域名解析不可用时的种子地址，是程序正常运行所必需的功能性数据，不是维护者或使用者的个人信息；替换会破坏连接，因此保留原文。
+- `src/main.js` 注释中的 `57.155.x.x` 是实测中「TCP 可连但实际无响应」的问题节点示例，用于说明为何验证不能只看 CONNECT 状态码；它是公开网络地址，不是个人信息，保留作为缺陷复现依据。
 - `127.0.0.1` 为本地代理绑定地址，`10.*` / `172.16.*` / `192.168.*` 为系统代理绕过规则，均非敏感地址。
 - `C:\Program Files\...` 等为 Chrome、Edge 与 Windows 系统组件的标准安装路径，不是个人家目录或本机私有路径。
 - 未发现私钥、令牌、硬编码口令、真实手机号或身份证号、个人用户名与家目录路径。

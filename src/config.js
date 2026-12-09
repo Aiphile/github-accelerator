@@ -31,6 +31,9 @@ module.exports = {
   OPTIMIZE_WAIT: 800,
   // 单个域名建连的总时限：多级兜底叠加起来不能拖成半分钟
   CONNECT_DEADLINE: 18000,
+  // 面板「测试连通」的总时限：必须大于 CONNECT_DEADLINE，
+  // 否则建连兜底还没跑完，前端就先判 TIMEOUT（症状：验证失败（TIMEOUT））
+  TEST_TIMEOUT: 22 * 1000,
 
   // DoH 源（国内可达，双源互备）
   DOH_PROVIDERS: [

@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const tls = require('tls');
 const { exec, spawn } = require('child_process');
 const CFG = require('./config');
 const { AcceleratorProxy } = require('./proxy');
@@ -104,28 +105,80 @@ function serveStatic(req, res) {
   });
 }
 
-// 通过本地代理实际访问 github.com，测量端到端延迟
+// 通过本地代理实际访问 host:port，做「端到端」验证：
+//   1) CONNECT 隧道建立
+//   2) 隧道内完成 TLS 握手并校验证书（SNI = host）
+//   3) 发 HEAD / 拿到真实 HTTP 响应
+// 只判断 CONNECT 200 会把「TCP 能连上、实际是黑洞的 IP」误判为通过（实测 57.155.223.240）。
 function testThroughProxy(host = 'github.com', port = 443) {
   return new Promise((resolve) => {
     const t0 = Date.now();
+    const deadline = t0 + (CFG.TEST_TIMEOUT || 22000);
     const sock = net.connect({ host: CFG.PROXY_HOST, port: CFG.PROXY_PORT });
+    let cur = sock;
     let done = false;
+    let headBuf = '';
+
+    // 剩余时间统一从这里取，保证总时长不超过 TEST_TIMEOUT
+    const left = () => Math.max(1000, deadline - Date.now());
     const finish = (ok, stage, extra = {}) => {
       if (done) return;
       done = true;
+      try { cur.destroy(); } catch { /* 忽略 */ }
       try { sock.destroy(); } catch { /* 忽略 */ }
       resolve({ ok, ms: Date.now() - t0, stage, ...extra });
     };
-    sock.setTimeout(10000, () => finish(false, 'TIMEOUT'));
+
+    const onTunnelData = (chunk) => {
+      headBuf += chunk.toString('latin1');
+      const end = headBuf.indexOf('\r\n\r\n');
+      if (end === -1) return;
+      const statusLine = headBuf.slice(0, end).split('\r\n')[0] || '';
+      if (!/^HTTP\/1\.[01] 200/.test(statusLine)) return finish(false, statusLine || 'BAD_RESPONSE');
+
+      // 隧道建立后继续验证真实站点流量：握手 + HTTP 响应
+      sock.removeListener('data', onTunnelData);
+      sock.setTimeout(0);
+
+      let tlsSock;
+      try {
+        tlsSock = tls.connect({ socket: sock, servername: host, rejectUnauthorized: true });
+      } catch (e) {
+        return finish(false, 'TLS_ERROR', { error: e.message });
+      }
+      cur = tlsSock;
+      tlsSock.setTimeout(left(), () => finish(false, 'TLS_TIMEOUT'));
+      tlsSock.on('error', (e) => finish(false, e.code || 'TLS_ERROR'));
+
+      tlsSock.on('secureConnect', () => {
+        if (!tlsSock.authorized) return finish(false, 'CERT_INVALID', { error: tlsSock.authorizationError });
+        let resp = '';
+        tlsSock.setTimeout(left(), () => finish(false, 'HTTP_TIMEOUT'));
+        tlsSock.on('data', (d) => {
+          resp += d.toString('latin1');
+          const nl = resp.indexOf('\r\n');
+          if (nl === -1) return;
+          const code = parseInt(resp.slice(0, nl).split(' ')[1], 10) || 0;
+          // GitHub 主站：2xx/3xx 视为可用；学术站点放宽到 <500（Cloudflare 可能返回 403）
+          const okStatus = host === 'github.com' || host.endsWith('.github.com')
+            ? (code >= 200 && code < 400)
+            : (code >= 200 && code < 500);
+          finish(okStatus, okStatus ? 'VERIFIED' : 'BAD_STATUS', { http: code });
+        });
+        tlsSock.write(
+          `HEAD / HTTP/1.1\r\nHost: ${host}\r\n` +
+          'User-Agent: Mozilla/5.0 (compatible; GitHubAccelerator/1.0)\r\n' +
+          'Accept: */*\r\nConnection: close\r\n\r\n'
+        );
+      });
+    };
+
+    sock.setTimeout(left(), () => finish(false, 'CONNECT_TIMEOUT'));
     sock.on('error', (e) => finish(false, e.code || 'ERR'));
     sock.on('connect', () => {
       sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`);
     });
-    sock.on('data', (buf) => {
-      const head = buf.toString('latin1');
-      if (head.startsWith('HTTP/1.1 200')) finish(true, 'TUNNEL_OK');
-      else finish(false, head.split('\r\n')[0] || 'BAD_RESPONSE');
-    });
+    sock.on('data', onTunnelData);
   });
 }
 
