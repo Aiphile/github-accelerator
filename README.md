@@ -16,7 +16,7 @@ Windows 本地网络加速器，面向 GitHub、16 个实测偏慢的学术文�
 ## 下载安装（推荐）
 
 从 [Releases](https://github.com/Aiphile/github-accelerator/releases) 下载最新的
-`GitHub加速器-便携版-v*.zip`，解压后双击「启动器.vbs」即可。
+`github-accelerator-portable-v*.zip`，解压后双击「启动器.vbs」即可。
 
 便携版已内置 Node.js 运行时，免安装、免管理员权限，无需自行配置 Node.js。
 需要系统已安装 Chrome 或 Edge 浏览器（用于显示面板）。详细步骤见压缩包内的「便携版说明.txt」。
