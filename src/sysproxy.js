@@ -66,6 +66,12 @@ const cache = {
   backend: 'unknown', // reg | powershell
 };
 
+// 写操作序号：启动时 init() 会异步读取一次真实代理设置，
+// 如果这次慢读在 enableSystemProxy 写入之后才返回，会把「已开启」覆盖成「未开启」，
+// 面板就会错误显示「加速未开启」。读之前记下序号，回来时序号变了就丢弃结果。
+let writeSeq = 0;
+let gitWriteSeq = 0;
+
 async function readSystemProxyReal() {
   // 先试 reg.exe（快）
   try {
@@ -104,12 +110,14 @@ function getSystemProxy() { return { ...cache.system }; }
 function getGitProxy() { return { ...cache.git }; }
 
 async function refreshSystemProxy() {
+  const seq = writeSeq;
   try {
-    cache.system = await readSystemProxyReal();
+    const fresh = await readSystemProxyReal();
+    if (seq !== writeSeq) return cache.system; // 期间发生写入，丢弃这次过期读结果
+    cache.system = fresh;
     cache.systemOk = true;
   } catch {
-    // 读取失败：保留旧缓存，并标记为不可信，避免把错误值备份下来
-    cache.systemOk = false;
+    if (seq === writeSeq) cache.systemOk = false;
   }
   cache.lastSystemRead = Date.now();
   cache.systemReady = true;
@@ -117,7 +125,10 @@ async function refreshSystemProxy() {
 }
 
 async function refreshGitProxy() {
-  cache.git = await readGitProxyReal();
+  const seq = gitWriteSeq;
+  const fresh = await readGitProxyReal();
+  if (seq !== gitWriteSeq) return cache.git; // 期间发生写入，丢弃过期读结果
+  cache.git = fresh;
   cache.lastGitRead = Date.now();
   cache.gitReady = true;
   return cache.git;
@@ -131,6 +142,7 @@ function init() {
 
 // ---------------- 写入 ----------------
 async function writeProxy(enable, server, override) {
+  writeSeq++; // 先占序号：让此前发起的慢读全部作废
   try {
     await regAdd('ProxyEnable', 'REG_DWORD', enable ? '1' : '0');
     if (server !== undefined) await regAdd('ProxyServer', 'REG_SZ', server);
@@ -208,6 +220,7 @@ async function forceClearSystemProxy() {
 
 // ---------------- Git ----------------
 async function gitSet(key, val) {
+  gitWriteSeq++; // 先占序号：让此前发起的慢读全部作废
   if (val) await execFileAsync('git', ['config', '--global', key, val], { timeout: 8000, windowsHide: true });
   else {
     try { await execFileAsync('git', ['config', '--global', '--unset', key], { timeout: 8000, windowsHide: true }); }

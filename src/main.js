@@ -118,16 +118,23 @@ function testThroughProxy(host = 'github.com', port = 443) {
     let cur = sock;
     let done = false;
     let headBuf = '';
+    let hard = null;
 
     // 剩余时间统一从这里取，保证总时长不超过 TEST_TIMEOUT
     const left = () => Math.max(1000, deadline - Date.now());
     const finish = (ok, stage, extra = {}) => {
       if (done) return;
       done = true;
+      try { clearTimeout(hard); } catch { /* 忽略 */ }
       try { cur.destroy(); } catch { /* 忽略 */ }
       try { sock.destroy(); } catch { /* 忽略 */ }
       resolve({ ok, ms: Date.now() - t0, stage, ...extra });
     };
+
+    // 兜底总闸：某些节点能完成 TLS 却永不回包，单靠 socket 超时可能不触发，
+    // 这里用独立定时器保证检测一定结束（否则面板会一直停在「检测中」）。
+    hard = setTimeout(() => finish(false, 'TEST_TIMEOUT'), left() + 2000);
+    if (hard.unref) hard.unref();
 
     const onTunnelData = (chunk) => {
       headBuf += chunk.toString('latin1');
@@ -147,13 +154,14 @@ function testThroughProxy(host = 'github.com', port = 443) {
         return finish(false, 'TLS_ERROR', { error: e.message });
       }
       cur = tlsSock;
-      tlsSock.setTimeout(left(), () => finish(false, 'TLS_TIMEOUT'));
+      // 单个节点 8 秒内握手不完成就判定黑洞，换下一个由代理自动重试
+      tlsSock.setTimeout(Math.min(8000, left()), () => finish(false, 'TLS_TIMEOUT'));
       tlsSock.on('error', (e) => finish(false, e.code || 'TLS_ERROR'));
 
       tlsSock.on('secureConnect', () => {
         if (!tlsSock.authorized) return finish(false, 'CERT_INVALID', { error: tlsSock.authorizationError });
         let resp = '';
-        tlsSock.setTimeout(left(), () => finish(false, 'HTTP_TIMEOUT'));
+        tlsSock.setTimeout(Math.min(8000, left()), () => finish(false, 'HTTP_TIMEOUT'));
         tlsSock.on('data', (d) => {
           resp += d.toString('latin1');
           const nl = resp.indexOf('\r\n');
@@ -180,6 +188,47 @@ function testThroughProxy(host = 'github.com', port = 443) {
     });
     sock.on('data', onTunnelData);
   });
+}
+
+// ---------------- 连通性检测 ----------------
+// 只在软件启动时自动测一次；之后不再后台轮询，
+// 需要复测时由用户点面板上的「重新检测」触发，避免持续占用链路。
+const selfTest = { running: false, at: 0, result: null, pending: null, source: '' };
+
+function runSelfTest(source = 'auto') {
+  if (selfTest.running) return selfTest.pending;
+  selfTest.running = true;
+  selfTest.source = source;
+  const startedAt = Date.now();
+
+  selfTest.pending = (async () => {
+    const [gh, ac] = await Promise.all([
+      testThroughProxy('github.com'),
+      testThroughProxy('www.pnas.org'),
+    ]);
+    const result = {
+      ...gh,
+      academic: { host: 'www.pnas.org', ...ac },
+      source,
+      startedAt,
+    };
+    selfTest.result = result;
+    selfTest.at = Date.now();
+    selfTest.running = false;
+    console.log(`[test] ${source} ${result.ok ? 'OK' : result.stage} ${result.ms}ms`
+      + ` / 学术 ${ac.ok ? ac.ms + 'ms' : ac.stage}`);
+    return result;
+  })().catch((e) => {
+    selfTest.running = false;
+    selfTest.at = Date.now();
+    selfTest.result = {
+      ok: false, ms: Date.now() - startedAt, stage: 'TEST_ERROR',
+      error: e.message, academic: null, source, startedAt,
+    };
+    return selfTest.result;
+  });
+
+  return selfTest.pending;
 }
 
 async function buildStatus() {
@@ -217,7 +266,29 @@ async function buildStatus() {
     },
     logs: proxy.stats.recent.slice(-15),
     limited: CFG.LIMITED_DOMAINS,
+    test: {
+      running: selfTest.running,
+      at: selfTest.at,
+      result: selfTest.result,
+    },
   };
+}
+
+// 一键恢复：把系统代理从「本程序」摘掉，优先还原用户原配置，失败则强制清空。
+async function restoreNetworkNow() {
+  const self = `${CFG.PROXY_HOST}:${CFG.PROXY_PORT}`;
+  const cur = await sys.refreshSystemProxy().catch(() => sys.getSystemProxy());
+  if (cur.enable && cur.server === self) {
+    const st = sys.loadState();
+    if (st.sysProxyBackup !== undefined) await sys.disableSystemProxy().catch(() => {});
+    else await sys.forceClearSystemProxy().catch(() => {});
+  } else {
+    await sys.disableSystemProxy().catch(() => {});
+  }
+  const after = await sys.refreshSystemProxy().catch(() => sys.getSystemProxy());
+  if (after.enable && after.server === self) await sys.forceClearSystemProxy().catch(() => {});
+  await sys.disableGitProxy().catch(() => {});
+  return { system: sys.getSystemProxy(), git: sys.getGitProxy() };
 }
 
 const routes = {
@@ -242,6 +313,15 @@ const routes = {
     sendJSON(res, 200, { ok: true, system: r });
   },
 
+  'POST /api/restore': async (req, res) => {
+    try {
+      const r = await restoreNetworkNow();
+      sendJSON(res, 200, { ok: true, ...r });
+    } catch (e) {
+      sendJSON(res, 500, { ok: false, error: e.message });
+    }
+  },
+
   'POST /api/git/on': async (req, res) => {
     await sys.enableGitProxy(CFG.PROXY_HOST, CFG.PROXY_PORT);
     sendJSON(res, 200, { ok: true, git: await sys.getGitProxy() });
@@ -263,12 +343,9 @@ const routes = {
   },
 
   'POST /api/test': async (req, res) => {
-    // 同时验证两类通道：GitHub 主站 + 一个学术站点
-    const [gh, ac] = await Promise.all([
-      testThroughProxy('github.com'),
-      testThroughProxy('www.pnas.org'),
-    ]);
-    sendJSON(res, 200, { ...gh, academic: { host: 'www.pnas.org', ...ac } });
+    // 手动检测与启动自检共用同一流程：GitHub 主站 + 一个学术站点
+    const r = await runSelfTest('manual');
+    sendJSON(res, 200, r);
   },
 
   'POST /api/open': async (req, res) => {
@@ -482,6 +559,12 @@ function setAutostart(enabled) {
     console.log('[auto] Git 代理开启失败（可能未安装 Git）:', e.message);
   }
 
+  // ---------------- 启动自检 ----------------
+// 打开软件后自动测一次，面板顶部直接给出结果；后续检测一律手动触发。
+setTimeout(() => {
+    runSelfTest('startup').catch(() => {});
+  }, 300).unref();
+
   // ---- 打开应用窗口 ----
   openPanelWindow();
 
@@ -491,5 +574,8 @@ function setAutostart(enabled) {
   process.on('uncaughtException', (e) => {
     console.log('[fatal]', e && e.stack || e);
     shutdown('UNCAUGHT');
+  });
+  process.on('unhandledRejection', (e) => {
+    console.log('[warn] unhandledRejection', e && e.stack || e);
   });
 })();
