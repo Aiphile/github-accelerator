@@ -43,7 +43,19 @@ async function mapLimit(items, limit, fn) {
   return results;
 }
 
-function dohQuery(host, provider, timeout = 6000) {
+// 给辅助解析步骤（系统 DNS / DoH）加硬超时：它们只是补充候选，
+// 任何一个卡住都不能拖慢已经拿到种子 IP 的主流程。
+function withTimeoutFallback(promise, ms, fallback) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); };
+    const timer = setTimeout(() => finish(fallback), ms);
+    if (timer.unref) timer.unref();
+    Promise.resolve(promise).then(finish, () => finish(fallback));
+  });
+}
+
+function dohQuery(host, provider, timeout = 2500) {
   return new Promise((resolve) => {
     let settled = false;
     const done = (v) => { if (!settled) { settled = true; resolve(v); } };
@@ -83,8 +95,15 @@ function probeIP(ip, host, timeout = CFG.PROBE_TIMEOUT) {
   return new Promise((resolve) => {
     const t0 = process.hrtime.bigint();
     let settled = false;
-    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
-    const sock = tls.connect(
+    let hardTimer = null;
+    let sock = null;
+    const done = (r) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+      resolve(r);
+    };
+    sock = tls.connect(
       { host: ip, port: 443, servername: host, timeout, rejectUnauthorized: true },
       () => {
         const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -139,6 +158,55 @@ function probeIP(ip, host, timeout = CFG.PROBE_TIMEOUT) {
     );
     sock.on('error', (e) => { sock.destroy(); done({ ip, ok: false, ms: -1, err: e.code || e.message }); });
     sock.on('timeout', () => { sock.destroy(); done({ ip, ok: false, ms: -1, err: 'TIMEOUT' }); });
+    // 硬超时：socket 的 idle timeout 在「慢速但持续有字节」的握手/回包下可能迟迟不触发，
+    // 没有硬闸时单个慢节点可以把测速拖到 5 秒以上。留 800ms 余量给正常的慢握手。
+    if (!settled) {
+      hardTimer = setTimeout(() => {
+        try { sock.destroy(); } catch { /* 忽略 */ }
+        done({ ip, ok: false, ms: -1, err: 'TIMEOUT' });
+      }, timeout + 800);
+      if (hardTimer.unref) hardTimer.unref();
+    }
+  });
+}
+
+// 并发探测候选 IP，但不等死节点：一旦有可用结果，再给其余候选 400ms 收尾就返回。
+// 之前用 mapLimit 等全部探测结束，一个卡死节点会把 150ms 就能选出的最优结果拖到 4 秒，
+// 导致启动自检和首个页面请求错过等待窗口、退回不稳定直连。
+const PROBE_GRACE = 400;
+function probeCandidates(candidates, host, timeout = CFG.PROBE_TIMEOUT, grace = PROBE_GRACE) {
+  return new Promise((resolve) => {
+    const results = [];
+    let settled = 0;
+    let cursor = 0;
+    let done = false;
+    let graceTimer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+      resolve(results.slice());
+    };
+    const note = (r) => {
+      if (done) return;
+      results.push(r);
+      settled++;
+      if (r && r.ok && !graceTimer) graceTimer = setTimeout(finish, grace);
+      if (settled === candidates.length) finish();
+    };
+    const worker = async () => {
+      for (;;) {
+        const i = cursor++;
+        if (i >= candidates.length) return;
+        let r;
+        try { r = await probeIP(candidates[i], host, timeout); }
+        catch (e) { r = { ip: candidates[i], ok: false, ms: -1, err: e.code || e.message }; }
+        note(r);
+        if (done) return;
+      }
+    };
+    const n = Math.max(1, Math.min(CFG.PROBE_CONCURRENCY || 10, candidates.length));
+    for (let i = 0; i < n; i++) worker();
   });
 }
 
@@ -164,17 +232,21 @@ class Resolver {
     // 系统 DNS 结果优先入池：它是「本机能通」的既有证据。
     // 对未被污染的域名（如 codeload.github.com），它通常就是正确的前端 IP；
     // 即使答案被污染，后续的证书校验也会把它淘汰。
-    try {
-      const { address } = await dns.promises.lookup(host, { family: 4 });
-      if (address) found.add(address);
-    } catch { /* 解析失败则忽略，靠 DoH 兜底 */ }
+    // 系统 DNS 与两个 DoH 并行查询，并各自加硬超时，避免串行等待拖慢首屏。
+    const [sysAddr, ...lists] = await Promise.all([
+      withTimeoutFallback(
+        dns.promises.lookup(host, { family: 4 }).then((r) => r.address).catch(() => null),
+        900, null
+      ),
+      ...CFG.DOH_PROVIDERS.map((p) =>
+        withTimeoutFallback(dohQuery(host, p).catch(() => []), 2200, [])
+      ),
+    ]);
+    if (sysAddr) found.add(sysAddr);
 
     const seeds = CFG.SEED_IPS[host] || [];
     seeds.forEach((ip) => found.add(ip));
 
-    const lists = await Promise.all(
-      CFG.DOH_PROVIDERS.map((p) => dohQuery(host, p).catch(() => []))
-    );
     lists.flat().forEach((ip) => found.add(ip));
 
     // 证书族回退：同 SAN 证书域的 IP 可互相服务
@@ -203,8 +275,28 @@ class Resolver {
       return entry;
     }
 
-    const results = await mapLimit(candidates, CFG.PROBE_CONCURRENCY, (ip) => probeIP(ip, host));
-    let good = results.filter((r) => r && r.ok).sort((a, b) => a.ms - b.ms);
+    // 候选顺序：已知种子 IP 优先，其次系统 DNS / DoH / 证书族。
+    // 系统 DNS 可能被污染成时好时坏的中转 IP（实测 57.155.223.240），不能让它排第一。
+    const seeds = CFG.SEED_IPS[host] || [];
+    const seedSet = new Set(seeds);
+    const ordered = [...new Set([...seeds, ...candidates])];
+    const rank = (r) => (seedSet.has(r.ip) ? 0 : 1);
+    const sortGood = (arr) => arr.filter((r) => r && r.ok).sort((a, b) => rank(a) - rank(b) || a.ms - b.ms);
+
+    let results = [];
+    let good = [];
+    if (typeof PROBE_PATHS[host] === 'string') {
+      // 严格校验的关键域名只探测最有希望的前 3 个候选：
+      // 种子顺序已交错为「1 个国内边缘 + 2 个美国前端」，一次并发覆盖两类线路。
+      // 实测连续对同一站点发起 5+ 次 TLS 探测容易触发链路短时限流（随后全超时），
+      // 因此不再分两波把全部候选轮一遍；全失败就快速返回 ALL_FAILED，30 秒后再重试。
+      const first = ordered.slice(0, 3);
+      results = await probeCandidates(first, host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3500), 150);
+      good = sortGood(results);
+    } else {
+      results = await probeCandidates(candidates, host);
+      good = sortGood(results);
+    }
 
     // 二次探测（仅资料站点）：跨境 Azure 边缘首次握手偶发超时，
     // 实测同一 IP 先 TIMEOUT、半分钟后 660ms 正常。一次抖动不该把域名判死 30 秒。
@@ -212,15 +304,22 @@ class Resolver {
     if (!good.length && isAcademicHost(host) && CFG.RETRY_ON_FAIL !== false) {
       const slow = CFG.RETRY_TIMEOUT || CFG.PROBE_TIMEOUT * 2;
       const retry = await mapLimit(candidates, 4, (ip) => probeIP(ip, host, slow));
-      good = retry.filter((r) => r && r.ok).sort((a, b) => a.ms - b.ms);
+      good = retry.filter((r) => r && r.ok).sort((a, b) => rank(a) - rank(b) || a.ms - b.ms);
       if (good.length) {
         console.log(`[优选] ${host} 二次探测成功 -> ${good[0].ip} (${good[0].ms}ms)`);
       }
     }
 
+    const goodIps = new Set(good.map((g) => g.ip));
+    // 未探测/探测失败的候选只作为隧道层最后备选，不参与首轮 TCP 竞速，避免坏 IP 抢占。
+    // 优先保留 140.82.* 美国前端：国内边缘被限流时它们仍可用；反之国内可用时它们也
+    // 不会挡路（只有当前 IP 完全无回包时才会用到备用列表）。
+    const backupRank = (ip) => (/^140\.82\./.test(ip) ? 0 : 1);
+    const fallbacks = ordered.filter((ip) => !goodIps.has(ip))
+      .sort((a, b) => backupRank(a) - backupRank(b)).slice(0, 2);
     const entry = good.length
-      ? { ip: good[0].ip, ms: good[0].ms, at: Date.now(), ok: true, candidates: good, reason: 'OK' }
-      : { ip: null, ms: -1, at: Date.now(), ok: false, candidates: [], reason: 'ALL_FAILED',
+      ? { ip: good[0].ip, ms: good[0].ms, at: Date.now(), ok: true, candidates: good, fallbacks, reason: 'OK' }
+      : { ip: null, ms: -1, at: Date.now(), ok: false, candidates: [], fallbacks, reason: 'ALL_FAILED',
           errors: results.map((r) => `${r.ip}:${r.err}`).slice(0, 6) };
 
     this.cache.set(host, entry);
@@ -256,10 +355,12 @@ class Resolver {
     return this.pick(host);
   }
 
-  async refreshAll() {
-    // 预热 GitHub 种子域名 + 刷新所有已缓存域名（含访问过的学术站点）
-    const hosts = new Set([...Object.keys(CFG.SEED_IPS), ...this.cache.keys()]);
-    return mapLimit([...hosts], 3, (h) => this.refresh(h));
+  async refreshAll(hosts) {
+    // 不传 hosts 时刷新全部种子域名 + 已缓存域名；传入数组时只刷新指定的（启动时只预热核心域名）
+    const list = Array.isArray(hosts) && hosts.length
+      ? [...new Set(hosts)]
+      : [...new Set([...Object.keys(CFG.SEED_IPS), ...this.cache.keys()])];
+    return mapLimit(list, 3, (h) => this.refresh(h));
   }
 
   snapshot() {
@@ -273,7 +374,8 @@ class Resolver {
   startAutoRefresh(intervalMs = CFG.CACHE_TTL) {
     this.stopAutoRefresh();
     this.timer = setInterval(() => {
-      this.refreshAll().catch(() => {});
+      // 定时刷新只覆盖已经缓存过的域名，避免每 10 分钟把全部种子域名重新探测一遍
+      this.refreshAll([...this.cache.keys()]).catch(() => {});
     }, intervalMs);
     if (this.timer.unref) this.timer.unref();
   }

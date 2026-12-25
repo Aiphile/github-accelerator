@@ -18,6 +18,13 @@ const WINDOW_PROFILE = path.join(CFG.ROOT, 'runtime', 'window-profile');
 const HEARTBEAT_TIMEOUT = 120 * 1000; // 页面最小化会被浏览器节流到约 1 分钟/次，留足余量
 const PID_POLL_INTERVAL = 2000;
 
+// 启动环境可能缺少 System32 的 PATH，显式使用绝对路径更稳
+const POWERSHELL = (() => {
+  const p = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  try { if (fs.existsSync(p)) return p; } catch { /* 忽略 */ }
+  return 'powershell.exe';
+})();
+
 const CANDIDATES = [
   process.env.ACCEL_BROWSER,
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -31,6 +38,7 @@ const state = {
   exe: null,
   child: null,
   browserPid: 0,
+  marker: '',
   everAlive: false,
   lastBeat: 0,
   launchedAt: 0,
@@ -64,12 +72,14 @@ function prepareProfile() {
 }
 
 // 查询真正承载窗口的浏览器主进程（命令行带我们的 profile、且不是子进程）
-function queryBrowserPid() {
+function queryBrowserPid(marker) {
   return new Promise((resolve) => {
+    // 只认本次启动带标记的进程：刚退出后立刻重开时，上一次的窗口进程可能还没退干净，
+    // 若误把它当成自己的窗口，它一消失就会触发 WINDOW_CLOSED 把新实例关掉。
     const ps = '$p = Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\' OR Name=\'msedge.exe\'" -ErrorAction SilentlyContinue | '
-      + 'Where-Object { $_.CommandLine -like \'*window-profile*\' -and $_.CommandLine -notlike \'*--type=*\' } | '
+      + `Where-Object { $_.CommandLine -like '*window-profile*' -and $_.CommandLine -like '*${marker}*' -and $_.CommandLine -notlike '*--type=*' } | `
       + 'Select-Object -First 1 -ExpandProperty ProcessId; if ($p) { $p }';
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+    execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', ps],
       { timeout: 20000, windowsHide: true }, (err, stdout) => {
         const pid = parseInt(String(stdout || '').trim(), 10);
         resolve(Number.isInteger(pid) && pid > 0 ? pid : 0);
@@ -93,7 +103,7 @@ function startPidWatch() {
   let tries = 0;
   const find = async () => {
     if (state.closedReason || state.browserPid) return;
-    const pid = await queryBrowserPid();
+    const pid = await queryBrowserPid(state.marker);
     if (state.closedReason) return;
     if (pid) {
       state.browserPid = pid;
@@ -122,10 +132,12 @@ function launch(url, onClosed) {
   state.exe = exe;
   state.onClosed = onClosed;
   state.launchedAt = Date.now();
+  state.marker = `accelerator-run=${Date.now()}-${process.pid}`;
 
   const args = [
     `--app=${url}`,
     `--user-data-dir=${WINDOW_PROFILE}`,
+    `--${state.marker}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-mode',        // 关键：关闭窗口后主进程不再常驻

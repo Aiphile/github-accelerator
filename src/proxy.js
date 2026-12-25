@@ -52,6 +52,7 @@ class AcceleratorProxy {
   constructor() {
     this.resolver = new Resolver();
     this.server = null;
+    this.sockets = new Set(); // 追踪所有客户端连接，退出时主动断开，避免卡在 server.close 等 3 秒
     this.stats = {
       startedAt: null,
       total: 0,
@@ -143,52 +144,251 @@ class AcceleratorProxy {
     } else {
       entry = await withTimeout(this.resolver.pick(host).catch(() => null),
         Math.min(CFG.OPTIMIZE_WAIT, Math.max(0, left())));
+      // 等待窗口刚结束就已经解析完成：补拿一次，避免白白走直连
+      if (!entry) entry = this.resolver.peek(host);
     }
+
+    const entryIps = (e) => {
+      const ips = [];
+      if (e && e.ip) ips.push(e.ip);
+      for (const c of (e && e.candidates) || []) if (c && c.ip) ips.push(c.ip);
+      return [...new Set(ips)];
+    };
+    // 备用候选最多带 3 个：优先用其它已探测通过的 IP，不够再补未探测的种子候选；
+    // 每个最多等 3 秒首包，太多会把失败场景拖到几十秒
+    const altsOf = (e, usedIp) => {
+      const ips = entryIps(e);
+      for (const ip of (e && e.fallbacks) || []) {
+        if (ip && ips.indexOf(ip) === -1) ips.push(ip);
+      }
+      return ips.filter((x) => x !== usedIp).slice(0, 3);
+    };
+
+    // 记录已经尝试过的缓存对象，避免同一份失效候选被多级重复重试
+    const tried = new Set();
+
+    // 直连兜底也带备用候选：系统 DNS 指向的边缘 IP 可能「TCP 能连、TLS 卡死」，
+    // 有了 alts，隧道层看门狗仍能在 2.5 秒后无感切到可用 IP。
+    const directAlts = (usedIp) => {
+      const seen = new Set([usedIp]);
+      const out = [];
+      const add = (ip) => { if (ip && !seen.has(ip)) { seen.add(ip); out.push(ip); } };
+      const cached = this.resolver.peek(host);
+      if (cached) {
+        entryIps(cached).forEach(add);
+        ((cached && cached.fallbacks) || []).forEach(add);
+      }
+      // 美国前端优先作为直连失败后的备选（国内边缘被限流时它们通常仍可握手）
+      const seeds = [...(CFG.SEED_IPS[host] || [])]
+        .sort((a, b) => (/^140\.82\./.test(a) ? 0 : 1) - (/^140\.82\./.test(b) ? 0 : 1));
+      seeds.forEach(add);
+      return out.slice(0, 3);
+    };
+
+    // 严格校验的核心域名（github.com / api / codeload）：不走系统 DNS 直连。
+    // 这些域名的系统 DNS 答案经常被污染或指向已限流的边缘 IP，「TCP 能连、TLS 卡死」
+    // 会拖满 8～10 秒才报错；统一等优选结果，全失败就快速返回 502，由客户端重试。
+    const strictHost = !isAcademicDomain(host)
+      && CFG.PROBE_PATH && typeof CFG.PROBE_PATH[host] === 'string';
 
     // 一级：优选 IP（按测速排序，并行竞速）
     if (entry && entry.ok && left() > 0) {
+      tried.add(entry);
       const hit = await this.tryCandidates(entry, port, 3, Math.min(5000, left()));
       if (hit) {
-        if (hit.ip !== entry.ip) {
-          // 首选 IP 已失效，后台重新测速让缓存自愈
-          this.resolver.refresh(host).catch(() => {});
-        }
-        return { ...hit, via: hit.ip === entry.ip ? 'accelerated' : 'accelerated-alt' };
+        // 命中的是备用候选也照常使用，不再立刻触发重新测速：
+        // 负载均衡/抖动时首选 TCP 偶尔慢于备用很正常，频繁 refresh 会变成探测风暴。
+        return {
+          ...hit,
+          via: hit.ip === entry.ip ? 'accelerated' : 'accelerated-alt',
+          alts: altsOf(entry, hit.ip),
+        };
       }
     }
 
-    // 二级：系统 DNS 直连（不阻塞用户）
-    if (left() > 0) {
+    // 二级：系统 DNS 直连（不阻塞用户）。核心 GitHub 域名跳过这一级。
+    if (!strictHost && left() > 0) {
       try {
         const { address } = await dnsLookup(host, { family: 4 });
         const socket = await this.dial(address, port, Math.min(5000, left()));
-        return { socket, via: 'direct', ip: address };
+        return { socket, via: 'direct', ip: address, alts: directAlts(address) };
       } catch { /* 直连失败 —— 典型的 DNS 污染或链路受限场景 */ }
     }
 
-    // 三级：等优选结果兜底（直连已失败，此时等待是值得的）
+    // 三级：等待/复用优选结果兜底
+    // 注意：优先用新鲜缓存或正在进行的 pick，绝不在这里 refresh 把刚解析好的结果删掉。
     if (left() > 0) {
-      const late = entry && entry.ok
-        ? entry
-        : await withTimeout(this.resolver.refresh(host).catch(() => null),
-            Math.min(FALLBACK_WAIT, left()));
-      const hit = await this.tryCandidates(late, port, 3, Math.min(5000, Math.max(1000, left())));
-      if (hit) return { ...hit, via: 'accelerated-late' };
+      let late = entry && entry.ok ? entry : this.resolver.peek(host);
+      if (!late || !late.ok) {
+        late = await withTimeout(this.resolver.pick(host).catch(() => null),
+          Math.min(FALLBACK_WAIT, left()));
+      }
+      if (late && !late.ok) {
+        // 刚完成的一轮测速已经全部失败：短缓存会挡住后续请求（FAIL_TTL），
+        // 本次先快速失败，不再 refresh 触发第二轮探测风暴。
+        throw new Error('UPSTREAM_UNREACHABLE');
+      }
+      if (late && late.ok && !tried.has(late)) {
+        tried.add(late);
+        const hit = await this.tryCandidates(late, port, 3, Math.min(5000, Math.max(1000, left())));
+        if (hit) return { ...hit, via: 'accelerated-late', alts: altsOf(late, hit.ip) };
+      }
     }
 
-    // 四级：缓存候选全部失效，强制重新测速后再试一次
+    // 四级：仅处理两类情况——缓存候选 TCP 全部失效（需要重测），或仍在进行中的解析刚出结果
     if (left() > 0) {
-      const fresh = await withTimeout(this.resolver.refresh(host).catch(() => null),
-        Math.min(FALLBACK_WAIT, left()));
-      const hit = await this.tryCandidates(fresh, port, 3, Math.max(1000, left()));
-      if (hit) return { ...hit, via: 'accelerated-fresh' };
+      let fresh = null;
+      if (entry && entry.ok) {
+        fresh = await withTimeout(this.resolver.refresh(host).catch(() => null),
+          Math.min(FALLBACK_WAIT, left()));
+      } else {
+        fresh = await withTimeout(this.resolver.pick(host).catch(() => null),
+          Math.min(FALLBACK_WAIT, left()));
+      }
+      if (fresh && fresh.ok) {
+        const hit = await this.tryCandidates(fresh, port, 3, Math.max(1000, left()));
+        if (hit) return { ...hit, via: 'accelerated-fresh', alts: altsOf(fresh, hit.ip) };
+      }
     }
 
     throw new Error('UNREACHABLE');
   }
 
+  // 隧道建立后、收到服务端第一个字节前的可靠性保障：
+  // 选中的 IP 可能「TCP 秒连，但 TLS 握手卡死」（实测 57.155.223.240 时好时坏）。
+  // 此时 CONNECT 200 已发给客户端，浏览器正在等 ServerHello。这里缓存客户端发出的
+  // ClientHello；3 秒内上游没有任何回包，就复用这串字节换下一个候选 IP 重试，
+  // 浏览器端 TLS 无感，不再出现 TLS_TIMEOUT。
+  bridge(clientSocket, upstream, opts) {
+    const { host, port, ip, alts = [] } = opts;
+    const FIRST_BYTE_TIMEOUT = 2500;
+    const MAX_BUFFER = 256 * 1024;
+    let current = upstream;
+    let currentIp = ip;
+    let phase = 'probe'; // probe 等首包；piping 已双向直通；dead 已结束
+    let switching = false;
+    let watchdog = null;
+    let buffer = [];
+    let bufferedBytes = 0;
+    const queue = alts.slice();
+    // 没有备用候选时不启用首包看门狗，保持原来的长超时行为，避免误伤慢站点
+    const canRetry = queue.length > 0;
+
+    const clearWatchdog = () => { if (watchdog) { clearTimeout(watchdog); watchdog = null; } };
+
+    const attach = (sock) => {
+      sock.on('data', (c) => { this.stats.bytesDown += c.length; });
+      const onData = (chunk) => {
+        if (sock !== current || phase !== 'probe') return;
+        phase = 'piping';
+        clearWatchdog();
+        buffer = null;
+        clientSocket.removeListener('data', onClientData);
+        // 先手动写入首个回包，再改为管道双向直通
+        try { clientSocket.write(chunk); } catch { /* 客户端断开由 close 处理 */ }
+        sock.removeListener('data', onData);
+        sock.pipe(clientSocket);
+        clientSocket.pipe(sock);
+      };
+      const onFail = () => {
+        if (sock !== current) return;
+        if (phase === 'probe') {
+          if (!switching) switchNext();
+          return;
+        }
+        if (phase === 'piping') {
+          phase = 'dead';
+          try { clientSocket.destroy(); } catch { /* 忽略 */ }
+        }
+      };
+      sock._bridge = { onData, onFail };
+      sock.on('data', onData);
+      sock.on('error', onFail);
+      sock.on('close', onFail);
+    };
+
+    const detach = (sock) => {
+      const h = sock && sock._bridge;
+      if (!h) return;
+      sock.removeListener('data', h.onData);
+      sock.removeListener('error', h.onFail);
+      sock.removeListener('close', h.onFail);
+      sock._bridge = null;
+    };
+
+    const arm = () => {
+      clearWatchdog();
+      watchdog = setTimeout(() => {
+        watchdog = null;
+        if (phase === 'probe' && !switching) switchNext();
+      }, FIRST_BYTE_TIMEOUT);
+      if (watchdog.unref) watchdog.unref();
+    };
+
+    const switchNext = () => {
+      if (phase !== 'probe' || switching) return;
+      switching = true;
+      clearWatchdog();
+      const old = current;
+      detach(old);
+      try { old.destroy(); } catch { /* 忽略 */ }
+      const nextIp = queue.shift();
+      if (!nextIp) {
+        phase = 'dead';
+        try { clientSocket.destroy(); } catch { /* 忽略 */ }
+        return;
+      }
+      this.log(`${host} ${currentIp} 无回包，切换候选 ${nextIp}`);
+      this.dial(nextIp, port, 2500).then((sock) => {
+        if (phase !== 'probe') { try { sock.destroy(); } catch { /* 忽略 */ } return; }
+        current = sock;
+        currentIp = nextIp;
+        switching = false;
+        attach(sock);
+        try { for (const chunk of buffer) sock.write(chunk); } catch { /* 交给 error/close */ }
+        if (buffer.length) arm();
+      }).catch(() => {
+        switching = false;
+        switchNext();
+      });
+    };
+
+    function onClientData(chunk) {
+      if (phase !== 'probe') return;
+      if (buffer) {
+        buffer.push(chunk);
+        bufferedBytes += chunk.length;
+      }
+      if (!switching) {
+        try { current.write(chunk); } catch { switchNext(); return; }
+        if (!watchdog && canRetry) arm();
+      }
+      if (buffer && bufferedBytes > MAX_BUFFER && !switching) switchNext();
+    }
+
+    clientSocket.on('data', (c) => { this.stats.bytesUp += c.length; });
+    clientSocket.on('close', () => {
+      phase = 'dead';
+      clearWatchdog();
+      detach(current);
+      try { current.destroy(); } catch { /* 忽略 */ }
+    });
+
+    attach(current);
+    clientSocket.on('data', onClientData);
+    if (opts.head && opts.head.length) {
+      buffer.push(opts.head);
+      bufferedBytes += opts.head.length;
+      try { current.write(opts.head); if (canRetry) arm(); } catch { /* 交给 error/close */ }
+    }
+  }
+
   createServer() {
     const server = http.createServer();
+    server.on('connection', (sock) => {
+      this.sockets.add(sock);
+      sock.on('close', () => this.sockets.delete(sock));
+    });
 
     // 普通 HTTP 请求：仅做转发（GitHub 全站 HTTPS，实际都会走 CONNECT）
     server.on('request', (req, res) => {
@@ -233,25 +433,17 @@ class AcceleratorProxy {
       clientSocket.setTimeout(180000, () => { try { clientSocket.destroy(); } catch {} });
       clientSocket.on('close', release);
 
-      this.establish(host, port).then(({ socket: upstream, via, ip }) => {
+      this.establish(host, port).then((res) => {
+        const { socket: upstream, via, ip } = res;
         if (via.startsWith('accelerated')) this.stats.accelerated++;
         else if (via === 'passthrough') this.stats.passthrough++;
-
-        upstream.on('error', () => { try { clientSocket.destroy(); } catch {} release(); });
-        upstream.on('close', () => { try { clientSocket.destroy(); } catch {} release(); });
 
         try {
           clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: GitHubAccelerator/1.0\r\n\r\n');
         } catch { try { upstream.destroy(); } catch {} return; }
 
-        if (head && head.length) upstream.write(head);
-
-        clientSocket.on('data', (c) => { this.stats.bytesUp += c.length; });
-        upstream.on('data', (c) => { this.stats.bytesDown += c.length; });
-        clientSocket.on('close', () => { try { upstream.destroy(); } catch {} });
-
-        clientSocket.pipe(upstream);
-        upstream.pipe(clientSocket);
+        // 管道前挂上 TLS 首包看门狗：候选 IP 握手若卡住，自动换下一个候选
+        this.bridge(clientSocket, upstream, { host, port, ip, alts: res.alts || [], head });
 
         if (this.stats.total % 25 === 1) {
           this.log(`${host} → ${ip} (${via})`);
@@ -287,10 +479,15 @@ class AcceleratorProxy {
     return new Promise((resolve) => {
       let done = false;
       const finish = () => { if (!done) { done = true; resolve(); } };
-      const timer = setTimeout(finish, 3000);
+      const timer = setTimeout(finish, 1500);
       if (timer.unref) timer.unref();
       try { this.server.close(finish); } catch { finish(); }
       try { this.server.closeAllConnections(); } catch { /* 旧版本 Node 无此方法 */ }
+      // CONNECT 升级后的隧道不会被 closeAllConnections 完全覆盖，逐个销毁保证立即退出
+      for (const sock of this.sockets) {
+        try { sock.destroy(); } catch { /* 忽略 */ }
+      }
+      this.sockets.clear();
     });
   }
 }

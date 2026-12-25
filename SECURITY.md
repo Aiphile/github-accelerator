@@ -15,11 +15,12 @@ Please report security issues privately via **Security → Report a vulnerabilit
 - 本工具是 Windows 本地 TCP 转发程序：不安装根证书、不解密传输层安全协议（TLS, Transport Layer Security），无法读取账号、密码或传输内容。
 - 流量经本地隧道直达目标站点，不经过第三方服务器；只对配置中列出的 GitHub、学术文献与 USDA 域名做节点优选。
 - 无账号体系、无遥测、无统计埋点。浏览器配置、访问日志、代理状态与进程号仅在用户本机的 `runtime/` 下生成，已由 `.gitignore` 排除，不进入本仓库。
+- 发布附件 `github-accelerator-setup-v*.exe` 与 `github-accelerator-portable-v*.zip` 由本仓库源码与 Node.js 官方 Windows 运行时构建；安装程序仅解压到当前用户目录并创建快捷方式，无需管理员权限、不注册系统服务、不采集任何数据。
 - 面板中的外部链接均为公开 HTTPS 地址，不含账号或令牌。
 
 ## 发布前审计说明 / Pre-release audit notes
 
-发布前已运行三项独立扫描：发布前脱敏体检（publish-preflight）、隐私审核（preflight-privacy-leak-audit）与上线审计（launch-audit）。命中项逐条核验结论如下：
+发布前已运行三项独立扫描：发布前脱敏体检（publish-preflight）、隐私审核（preflight-privacy-leak-audit）与上线审计（launch-audit），并对发布附件运行压缩包/二进制展开审计（bundle_audit）。命中项逐条核验结论如下：
 
 - `src/config.js` 与 `src/resolver.js` 中的公网 IP 是目标服务的公开边缘节点：GitHub / Azure（20.x、140.82.x）、GitHub Pages（185.199.x）、Cloudflare anycast（104.x、162.159.x、188.114.x、172.67.x）以及 USDA NASS 政府云（20.140.x 段）。它们作为域名解析不可用时的种子地址，是程序正常运行所必需的功能性数据，不是维护者或使用者的个人信息；替换会破坏连接，因此保留原文。
 - `src/web/app.js` 内置引导教程中的示例节点 IP（GitHub 20.247.166.64、codeload 20.205.243.165、PNAS 104.18.33.155、USDA 20.140.48.70）与上述种子地址同源，是界面演示用的公开服务地址，不是个人信息。

@@ -154,8 +154,8 @@ function testThroughProxy(host = 'github.com', port = 443) {
         return finish(false, 'TLS_ERROR', { error: e.message });
       }
       cur = tlsSock;
-      // 单个节点 8 秒内握手不完成就判定黑洞，换下一个由代理自动重试
-      tlsSock.setTimeout(Math.min(8000, left()), () => finish(false, 'TLS_TIMEOUT'));
+      // 单个节点 10 秒内握手不完成就判定黑洞；期间代理会在 2.5 秒无回包时切换备用候选
+      tlsSock.setTimeout(Math.min(10000, left()), () => finish(false, 'TLS_TIMEOUT'));
       tlsSock.on('error', (e) => finish(false, e.code || 'TLS_ERROR'));
 
       tlsSock.on('secureConnect', () => {
@@ -237,7 +237,7 @@ async function buildStatus() {
   const gitProxy = sys.getGitProxy();
   return {
     ok: true,
-    version: '1.3.1',
+    version: '1.4.0',
     node: process.version,
     platform: process.platform,
     window: { alive: appwin.isAlive() },
@@ -398,12 +398,17 @@ async function shutdown(reason) {
   if (quitting) return;
   quitting = true;
   console.log(`[exit] 退出原因: ${reason}，正在还原系统设置...`);
+  const t0 = Date.now();
+  const mark = (s) => console.log(`[exit] ${s} (${Date.now() - t0}ms)`);
   appwin.stop();
   // 必须串行：两个还原函数各自「读 state → 改 → 写 state」，
   // 并行会互相覆盖，导致某一份备份丢失、配置残留
   await sys.disableSystemProxy().catch(() => {});
+  mark('系统代理已还原');
   await sys.disableGitProxy().catch(() => {});
+  mark('Git 代理已还原');
   try { await proxy.close(); } catch { /* 忽略 */ }
+  mark('本地代理已停止');
   try { fs.unlinkSync(PID_FILE); } catch { /* 忽略 */ }
   console.log('[exit] 已还原，退出');
   setTimeout(() => process.exit(0), 100);
@@ -500,7 +505,7 @@ function setAutostart(enabled) {
 }
 
 (async () => {
-  console.log('网络加速器 v1.3.1  (GitHub + 学术文献 + USDA 报告)');
+  console.log('网络加速器 v1.4.0  (GitHub + 学术文献 + USDA 报告)');
 
   // 已有实例在运行：不再启动第二份，避免两份实例互相覆盖代理配置
   if (await portInUse(CFG.WEB_PORT)) {
@@ -525,12 +530,16 @@ function setAutostart(enabled) {
     sys.refreshGitProxy().catch(() => {});
   }, 60000).unref();
 
-  // 预热优选，让用户打开面板时数据已经在了
-  proxy.resolver.refreshAll().catch(() => {});
+  // 预热优选，让用户打开面板时数据已经在了。
+  // 启动瞬间只探测 github.com 一个域名（并只用 2 个候选跑第一波），
+  // 其余 GitHub 域名和资料站点等 3 秒后顺序预热 / 访问时按需解析，
+  // 避免启动瞬间并发多次 TLS 握手触发链路限流，反而把 GitHub 探测成全部超时。
+  proxy.resolver.refreshAll(['github.com']).catch(() => {});
 
   // 学术站点预热：只挑最常用的几个后台测，不阻塞启动。
   // 这样首次访问这些站点时缓存已热，不必等待测速。
-  const WARM_HOSTS = ['www.pnas.org', 'www.biorxiv.org', 'dl.acm.org', 'www.cambridge.org',
+  const WARM_HOSTS = ['api.github.com', 'codeload.github.com',
+    'www.pnas.org', 'www.biorxiv.org', 'dl.acm.org', 'www.cambridge.org',
     'www.nejm.org', 'www.tandfonline.com', 'www.frontiersin.org', 'core.ac.uk',
     'www.ers.usda.gov', 'www.nass.usda.gov', 'quickstats.nass.usda.gov', 'apps.fas.usda.gov'];
   setTimeout(() => {
@@ -561,9 +570,10 @@ function setAutostart(enabled) {
 
   // ---------------- 启动自检 ----------------
 // 打开软件后自动测一次，面板顶部直接给出结果；后续检测一律手动触发。
+// 稍等 800ms 让核心域名预热先完成，避免自检和预热同时向 GitHub 发起握手。
 setTimeout(() => {
     runSelfTest('startup').catch(() => {});
-  }, 300).unref();
+  }, 800).unref();
 
   // ---- 打开应用窗口 ----
   openPanelWindow();

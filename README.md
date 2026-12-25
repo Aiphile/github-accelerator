@@ -18,10 +18,13 @@ Windows 本地网络加速器，面向 GitHub、16 个实测偏慢的学术文�
 ## 下载安装（推荐）
 
 从 [Releases](https://github.com/Aiphile/github-accelerator/releases) 下载最新的
-`github-accelerator-portable-v*.zip`，解压后双击「启动器.vbs」即可。
+`github-accelerator-setup-v*.exe` 安装程序（Windows 10/11 64 位），双击按提示安装；
+安装完成后桌面和开始菜单会出现「网络加速器」快捷方式。
 
-便携版已内置 Node.js 运行时，免安装、免管理员权限，无需自行配置 Node.js。
-需要系统已安装 Chrome 或 Edge 浏览器（用于显示面板）。详细步骤见压缩包内的「便携版说明.txt」。
+也可以下载 `github-accelerator-portable-v*.zip` 便携版，解压后双击「启动器.vbs」运行。
+
+安装版与便携版均已内置 Node.js 运行时，免管理员权限，无需自行配置 Node.js。
+需要系统已安装 Chrome 或 Edge 浏览器（用于显示面板）。详细步骤见「使用说明.txt」与压缩包内的「便携版说明.txt」。
 
 ## 使用
 
@@ -46,7 +49,7 @@ node src\main.js
 
 ```text
 src/          # 主程序、代理、解析、系统代理与窗口管理
-_build/       # 快捷方式、图标、自启模板等构建脚本
+_build/       # 图标、启动器、安装器源码与打包脚本
 使用说明.txt   # 面向使用者的完整说明
 app.ico       # 应用图标
 ```
@@ -67,4 +70,4 @@ app.ico       # 应用图标
 
 ## 开源前
 
-浏览器配置、日志、状态与含本机路径的自启模板等运行时隐私文件已移出项目；`runtime/`、`downloads/` 与本地笔记均由 `.gitignore` 排除。详细清单见项目工作区中的《开源前清理说明》（不纳入源码仓库）。
+浏览器配置、日志、状态与含本机路径的自启模板等运行时隐私文件不纳入项目；`runtime/`、`downloads/` 与本地笔记均由 `.gitignore` 排除。

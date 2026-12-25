@@ -13,6 +13,27 @@ const STATE_FILE = path.join(CFG.ROOT, 'runtime', 'state.json');
 const REG = 'C:\\Windows\\System32\\reg.exe';
 const KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 const KEY_PS = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+const POWERSHELL = (() => {
+  const p = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  try { if (fs.existsSync(p)) return p; } catch { /* 忽略 */ }
+  return 'powershell.exe';
+})();
+
+// 有些启动方式（快捷方式、计划任务、精简环境）拿不到完整 PATH，
+// 直接 spawn('git') 会 ENOENT。优先使用 Git for Windows 的默认安装路径。
+function findGitExe() {
+  const candidates = [
+    process.env.GIT_EXE,
+    'C:\\Program Files\\Git\\cmd\\git.exe',
+    'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'cmd', 'git.exe') : '',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try { if (fs.existsSync(p)) return p; } catch { /* 忽略 */ }
+  }
+  return 'git';
+}
+const GIT = findGitExe();
 
 function ensureRuntime() {
   const dir = path.dirname(STATE_FILE);
@@ -33,7 +54,7 @@ function saveState(s) {
 // 改用 -Command 直接传参仅需数百毫秒，差异达 40 倍。
 async function ps(script, timeout = 30000) {
   const { stdout } = await execFileAsync(
-    'powershell.exe',
+    POWERSHELL,
     ['-NoProfile', '-NonInteractive', '-Command', script],
     { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
   );
@@ -98,7 +119,7 @@ Write-Output (([int]$p.ProxyEnable).ToString() + '|' + [string]$p.ProxyServer + 
 async function readGitProxyReal() {
   const safe = async (k) => {
     try {
-      const { stdout } = await execFileAsync('git', ['config', '--global', '--get', k], { timeout: 8000, windowsHide: true });
+      const { stdout } = await execFileAsync(GIT, ['config', '--global', '--get', k], { timeout: 8000, windowsHide: true });
       return (stdout || '').trim();
     } catch { return ''; }
   };
@@ -221,9 +242,9 @@ async function forceClearSystemProxy() {
 // ---------------- Git ----------------
 async function gitSet(key, val) {
   gitWriteSeq++; // 先占序号：让此前发起的慢读全部作废
-  if (val) await execFileAsync('git', ['config', '--global', key, val], { timeout: 8000, windowsHide: true });
+  if (val) await execFileAsync(GIT, ['config', '--global', key, val], { timeout: 8000, windowsHide: true });
   else {
-    try { await execFileAsync('git', ['config', '--global', '--unset', key], { timeout: 8000, windowsHide: true }); }
+    try { await execFileAsync(GIT, ['config', '--global', '--unset', key], { timeout: 8000, windowsHide: true }); }
     catch { /* 键不存在时非零退出，忽略 */ }
   }
 }
