@@ -237,7 +237,7 @@ async function buildStatus() {
   const gitProxy = sys.getGitProxy();
   return {
     ok: true,
-    version: '1.4.0',
+    version: '1.4.1',
     node: process.version,
     platform: process.platform,
     window: { alive: appwin.isAlive() },
@@ -348,11 +348,16 @@ const routes = {
     sendJSON(res, 200, r);
   },
 
+  // 资源链接优先在加速器自己的窗口里打开（复用带 --proxy-server 的 window-profile），
+  // 不依赖系统里早已开着的 Edge/Chrome 是否刷新了系统代理；只有找不到浏览器时才回退系统 Edge。
   'POST /api/open': async (req, res) => {
     const body = await readBody(req);
+    const url = String(body.url || '');
+    const r = await appwin.openResource(url);
+    if (r.ok) return sendJSON(res, 200, { ok: true, via: 'window' });
     try {
-      openInEdge(body.url);
-      sendJSON(res, 200, { ok: true });
+      openInEdge(url);
+      sendJSON(res, 200, { ok: true, via: 'edge' });
     } catch (e) {
       sendJSON(res, 400, { ok: false, error: e.message });
     }
@@ -505,7 +510,7 @@ function setAutostart(enabled) {
 }
 
 (async () => {
-  console.log('网络加速器 v1.4.0  (GitHub + 学术文献 + USDA 报告)');
+  console.log('网络加速器 v1.4.1  (GitHub + 学术文献 + USDA 报告)');
 
   // 已有实例在运行：不再启动第二份，避免两份实例互相覆盖代理配置
   if (await portInUse(CFG.WEB_PORT)) {

@@ -7,10 +7,10 @@ Windows 本地网络加速器，面向 GitHub、16 个实测偏慢的学术文�
 ## 功能
 
 - **GitHub 全站**：主页、API、Release 下载、源码包、头像与图片代理。
-- **文献资源导航**：GitHub 主站、Docs、REST API、Trending 与 16 个学术站、USDA 报告站，点击直达。
+- **文献资源导航**：GitHub 主站、Docs、REST API、Trending 与 16 个学术站、USDA 报告站，点击后在加速器独立窗口中打开并强制走本地代理，不依赖外部浏览器刷新系统代理。
 - **16 个学术文献站**：bioRxiv、medRxiv、DOAJ、CORE、OpenAlex、Crossref、PNAS、ACM DL、Taylor & Francis、剑桥学术、NEJM、BMJ、ASCE、ProQuest、Frontiers、PLOS。
 - **USDA 报告站**：ESMIS、WASDE、NASS、Quick Stats、PSD、出口销售周报。
-- **节点优选**：并发测速，按「证书有效 + 后端服务正确 + 实测延迟最低」三道校验选节点。
+- **节点优选**：并发测速，按「证书有效 + 后端服务正确 + 实测延迟最低」三道校验选节点；新解析 IP 与历史种子交错探测，避免 GitHub 轮换边缘 IP 后仍只试旧地址。
 - **网络急救**：主程序被强杀或崩溃后，系统代理可能残留；面板右上角「网络急救」可一键清除，或重新打开程序恢复。不设后台守护，异常退出后由用户手动处理。
 - **内置引导**：首次打开自动展示一次（看过即不再自动弹，直接关窗口也算），之后可点顶栏「? 引导」随时重看。
 - **Git 命令行**：自动写入代理，退出时还原。

@@ -210,6 +210,21 @@ function probeCandidates(candidates, host, timeout = CFG.PROBE_TIMEOUT, grace = 
   });
 }
 
+// 候选顺序：新解析出的 IP 与固定种子交错排列，第一波就能同时覆盖
+// 「当前 DNS 答案」和「历史可用种子」。单独导出便于回归测试。
+function orderCandidates(host, candidates) {
+  const seeds = CFG.SEED_IPS[host] || [];
+  const seedSet = new Set(seeds);
+  const fresh = candidates.filter((ip) => !seedSet.has(ip));
+  const ordered = [];
+  for (let i = 0; i < Math.max(fresh.length, seeds.length); i++) {
+    if (i < fresh.length) ordered.push(fresh[i]);
+    if (i < seeds.length) ordered.push(seeds[i]);
+  }
+  for (const ip of candidates) if (!ordered.includes(ip)) ordered.push(ip);
+  return ordered;
+}
+
 class Resolver {
   constructor() {
     this.cache = new Map();     // host -> { ip, ms, at, ok, candidates, errors }
@@ -229,9 +244,7 @@ class Resolver {
   async collectCandidates(host) {
     const found = new Set();
 
-    // 系统 DNS 结果优先入池：它是「本机能通」的既有证据。
-    // 对未被污染的域名（如 codeload.github.com），它通常就是正确的前端 IP；
-    // 即使答案被污染，后续的证书校验也会把它淘汰。
+    // 收集顺序即优先级：DoH 双源（当前官方解析）→ 系统 DNS → 固定种子 → 证书族 → CDN 池。
     // 系统 DNS 与两个 DoH 并行查询，并各自加硬超时，避免串行等待拖慢首屏。
     const [sysAddr, ...lists] = await Promise.all([
       withTimeoutFallback(
@@ -242,12 +255,14 @@ class Resolver {
         withTimeoutFallback(dohQuery(host, p).catch(() => []), 2200, [])
       ),
     ]);
+    // 关键：先放刚解析出的 IP，再放写死的种子。
+    // GitHub 会轮换边缘 IP（2026-12 实测 github.com 的 DoH 已指向新段），
+    // 种子只适合兜底；若让种子永远排前面，严格探测的前几个名额会被过期 IP 占满。
+    lists.flat().forEach((ip) => found.add(ip));
     if (sysAddr) found.add(sysAddr);
 
     const seeds = CFG.SEED_IPS[host] || [];
     seeds.forEach((ip) => found.add(ip));
-
-    lists.flat().forEach((ip) => found.add(ip));
 
     // 证书族回退：同 SAN 证书域的 IP 可互相服务
     // 例外：通配证书覆盖但后端不同的子域（api / codeload 等），共享 IP 会导致 400
@@ -275,24 +290,25 @@ class Resolver {
       return entry;
     }
 
-    // 候选顺序：已知种子 IP 优先，其次系统 DNS / DoH / 证书族。
-    // 系统 DNS 可能被污染成时好时坏的中转 IP（实测 57.155.223.240），不能让它排第一。
-    const seeds = CFG.SEED_IPS[host] || [];
-    const seedSet = new Set(seeds);
-    const ordered = [...new Set([...seeds, ...candidates])];
-    const rank = (r) => (seedSet.has(r.ip) ? 0 : 1);
-    const sortGood = (arr) => arr.filter((r) => r && r.ok).sort((a, b) => rank(a) - rank(b) || a.ms - b.ms);
+    // 候选顺序：新解析出的 IP 与固定种子交错排列，第一波就能同时覆盖
+    // 「当前 DNS 答案」和「历史可用种子」，任意一边通畅都能选出来。
+    const ordered = orderCandidates(host, candidates);
+    // 通过证书 + 后端校验的候选都是真前端，直接按实测延迟从低到高排序
+    const sortGood = (arr) => arr.filter((r) => r && r.ok).sort((a, b) => a.ms - b.ms);
 
     let results = [];
     let good = [];
     if (typeof PROBE_PATHS[host] === 'string') {
-      // 严格校验的关键域名只探测最有希望的前 3 个候选：
-      // 种子顺序已交错为「1 个国内边缘 + 2 个美国前端」，一次并发覆盖两类线路。
-      // 实测连续对同一站点发起 5+ 次 TLS 探测容易触发链路短时限流（随后全超时），
-      // 因此不再分两波把全部候选轮一遍；全失败就快速返回 ALL_FAILED，30 秒后再重试。
-      const first = ordered.slice(0, 3);
-      results = await probeCandidates(first, host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3500), 150);
+      // 严格校验的关键域名分两波、每波最多 4 个候选：
+      // 第一波先覆盖「新解析 IP + 种子」；有可用结果立刻收手，避免探测风暴。
+      // 第一波全灭时才试第二波（其余种子/备用），避免一次抖动就直接判 30 秒不可用。
+      results = await probeCandidates(ordered.slice(0, 4), host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3500), 150);
       good = sortGood(results);
+      if (!good.length && ordered.length > 4) {
+        const rest = await probeCandidates(ordered.slice(4, 8), host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3000), 150);
+        results = results.concat(rest);
+        good = sortGood(results);
+      }
     } else {
       results = await probeCandidates(candidates, host);
       good = sortGood(results);
@@ -304,7 +320,7 @@ class Resolver {
     if (!good.length && isAcademicHost(host) && CFG.RETRY_ON_FAIL !== false) {
       const slow = CFG.RETRY_TIMEOUT || CFG.PROBE_TIMEOUT * 2;
       const retry = await mapLimit(candidates, 4, (ip) => probeIP(ip, host, slow));
-      good = retry.filter((r) => r && r.ok).sort((a, b) => rank(a) - rank(b) || a.ms - b.ms);
+      good = retry.filter((r) => r && r.ok).sort((a, b) => a.ms - b.ms);
       if (good.length) {
         console.log(`[优选] ${host} 二次探测成功 -> ${good[0].ip} (${good[0].ms}ms)`);
       }
@@ -316,7 +332,7 @@ class Resolver {
     // 不会挡路（只有当前 IP 完全无回包时才会用到备用列表）。
     const backupRank = (ip) => (/^140\.82\./.test(ip) ? 0 : 1);
     const fallbacks = ordered.filter((ip) => !goodIps.has(ip))
-      .sort((a, b) => backupRank(a) - backupRank(b)).slice(0, 2);
+      .sort((a, b) => backupRank(a) - backupRank(b)).slice(0, 3);
     const entry = good.length
       ? { ip: good[0].ip, ms: good[0].ms, at: Date.now(), ok: true, candidates: good, fallbacks, reason: 'OK' }
       : { ip: null, ms: -1, at: Date.now(), ok: false, candidates: [], fallbacks, reason: 'ALL_FAILED',
@@ -385,4 +401,4 @@ class Resolver {
   }
 }
 
-module.exports = { Resolver, probeIP, dohQuery, mapLimit };
+module.exports = { Resolver, probeIP, dohQuery, mapLimit, orderCandidates };

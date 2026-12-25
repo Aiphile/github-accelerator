@@ -162,6 +162,23 @@ function init() {
 }
 
 // ---------------- 写入 ----------------
+// 通知 WinINet 代理设置已变化（INTERNET_OPTION_SETTINGS_CHANGED=39 / REFRESH=37）。
+// 只改注册表不会广播；已经开着的 Edge / Chrome 可能一直拿着旧代理配置，
+// 表现就是「面板显示已加速、资源导航点开还是打不开」。开启与还原时都通知一次。
+let notifyScript = null;
+async function notifyProxyChanged() {
+  try {
+    if (!notifyScript) {
+      notifyScript = [
+        "Add-Type -Namespace WinInet -Name NativeMethods -MemberDefinition '[DllImport(\"wininet.dll\", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);'",
+        '[WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null',
+        '[WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null',
+      ].join('\n');
+    }
+    await ps(notifyScript, 8000);
+  } catch { /* 非致命：通知失败不影响代理注册表写入 */ }
+}
+
 async function writeProxy(enable, server, override) {
   writeSeq++; // 先占序号：让此前发起的慢读全部作废
   try {
@@ -169,6 +186,7 @@ async function writeProxy(enable, server, override) {
     if (server !== undefined) await regAdd('ProxyServer', 'REG_SZ', server);
     if (override !== undefined) await regAdd('ProxyOverride', 'REG_SZ', override);
     cache.backend = 'reg';
+    await notifyProxyChanged();
     return true;
   } catch {
     // PowerShell 兜底（冷启动可能较慢，给予充足超时）
@@ -179,6 +197,7 @@ async function writeProxy(enable, server, override) {
     if (override !== undefined) lines.push(`Set-ItemProperty -Path '${KEY_PS}' -Name ProxyOverride -Value '${esc(override)}' -Type String`);
     await ps(lines.join('\n'), 90000);
     cache.backend = 'powershell';
+    await notifyProxyChanged();
     return true;
   }
 }

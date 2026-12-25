@@ -804,7 +804,7 @@ el.tabs.addEventListener('click', (e) => {
   document.querySelectorAll('.panel').forEach((p) => { p.hidden = p.dataset.panel !== tab.dataset.tab; });
 });
 
-// 链接统一交给后台用 Edge 打开
+// 链接统一交给后台在加速器自己的浏览器窗口打开（强制走代理）
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="http"]');
   if (!a) return;

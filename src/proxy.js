@@ -131,6 +131,12 @@ class AcceleratorProxy {
     const deadline = Date.now() + (CFG.CONNECT_DEADLINE || 18000);
     const left = () => deadline - Date.now();
 
+    // 严格校验的核心域名（github.com / api / codeload）：不走系统 DNS 直连。
+    // 这些域名的系统 DNS 答案经常被污染或指向已限流的边缘 IP，「TCP 能连、TLS 卡死」
+    // 会拖满 8～10 秒才报错；统一等优选结果，全失败再走兜底候选。
+    const strictHost = !isAcademicDomain(host)
+      && CFG.PROBE_PATH && typeof CFG.PROBE_PATH[host] === 'string';
+
     let entry;
     if (isAcademicDomain(host)) {
       entry = this.resolver.peek(host);
@@ -142,8 +148,13 @@ class AcceleratorProxy {
         if (t.unref) t.unref();
       }
     } else {
+      // GitHub 主站要多等一会儿：首次访问（或刚启动）时解析可能正在跨两波探测，
+      // 早退成 502 会让浏览器直接显示「无法访问此网站」，比多等几秒更糟。
+      const waitMs = strictHost
+        ? Math.max(CFG.OPTIMIZE_WAIT || 2200, 7000)
+        : (CFG.OPTIMIZE_WAIT || 2200);
       entry = await withTimeout(this.resolver.pick(host).catch(() => null),
-        Math.min(CFG.OPTIMIZE_WAIT, Math.max(0, left())));
+        Math.min(waitMs, Math.max(0, left())));
       // 等待窗口刚结束就已经解析完成：补拿一次，避免白白走直连
       if (!entry) entry = this.resolver.peek(host);
     }
@@ -185,12 +196,6 @@ class AcceleratorProxy {
       return out.slice(0, 3);
     };
 
-    // 严格校验的核心域名（github.com / api / codeload）：不走系统 DNS 直连。
-    // 这些域名的系统 DNS 答案经常被污染或指向已限流的边缘 IP，「TCP 能连、TLS 卡死」
-    // 会拖满 8～10 秒才报错；统一等优选结果，全失败就快速返回 502，由客户端重试。
-    const strictHost = !isAcademicDomain(host)
-      && CFG.PROBE_PATH && typeof CFG.PROBE_PATH[host] === 'string';
-
     // 一级：优选 IP（按测速排序，并行竞速）
     if (entry && entry.ok && left() > 0) {
       tried.add(entry);
@@ -224,9 +229,8 @@ class AcceleratorProxy {
           Math.min(FALLBACK_WAIT, left()));
       }
       if (late && !late.ok) {
-        // 刚完成的一轮测速已经全部失败：短缓存会挡住后续请求（FAIL_TTL），
-        // 本次先快速失败，不再 refresh 触发第二轮探测风暴。
-        throw new Error('UPSTREAM_UNREACHABLE');
+        // 刚完成的一轮测速已失败：不再立刻抛错（否则浏览器直接收到 502），
+        // 先记住失败结果、不 refresh（避免探测风暴），继续走下面的兜底候选。
       }
       if (late && late.ok && !tried.has(late)) {
         tried.add(late);
@@ -248,6 +252,26 @@ class AcceleratorProxy {
       if (fresh && fresh.ok) {
         const hit = await this.tryCandidates(fresh, port, 3, Math.max(1000, left()));
         if (hit) return { ...hit, via: 'accelerated-fresh', alts: altsOf(fresh, hit.ip) };
+      }
+    }
+
+    // 五级：兜底候选 TCP 竞速（只等 TCP，TLS 阶段由 bridge 的首包看门狗负责切换）。
+    // 解决「探测超时但实际能连」：测速探测本身可能被限流/超时，直接 502 太武断；
+    // 只要 TCP 能连上、TLS 有回包，浏览器就能正常打开页面。
+    if (left() > 0) {
+      const cur = this.resolver.peek(host) || entry;
+      const fbIps = [...new Set([
+        ...((cur && cur.fallbacks) || []),
+        ...((entry && entry.fallbacks) || []),
+      ])].slice(0, 3);
+      if (fbIps.length) {
+        const hit = await this.tryCandidates(
+          { ok: true, candidates: fbIps.map((ip) => ({ ip })) },
+          port, fbIps.length, Math.min(3500, Math.max(1000, left()))
+        );
+        if (hit) {
+          return { ...hit, via: 'accelerated-fallback', alts: fbIps.filter((ip) => ip !== hit.ip).slice(0, 3) };
+        }
       }
     }
 

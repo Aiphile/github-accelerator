@@ -12,8 +12,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("网络加速器")]
 [assembly: AssemblyCompany("Aiphile")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("1.4.0")]
-[assembly: AssemblyFileVersion("1.4.0")]
+[assembly: AssemblyVersion("1.4.1")]
+[assembly: AssemblyFileVersion("1.4.1")]
 
 namespace GitHubAcceleratorSetup
 {
@@ -69,7 +69,7 @@ namespace GitHubAcceleratorSetup
             BackColor = Color.White;
 
             Label title = new Label();
-            title.Text = "网络加速器 v1.4.0";
+            title.Text = "网络加速器 v1.4.1";
             title.Font = new Font(Font.FontFamily, 16F, FontStyle.Bold);
             title.ForeColor = Color.FromArgb(29, 78, 216);
             title.AutoSize = true;

@@ -15,6 +15,9 @@ const path = require('path');
 const CFG = require('./config');
 
 const WINDOW_PROFILE = path.join(CFG.ROOT, 'runtime', 'window-profile');
+// 应用窗口和资源链接窗口都强制走本地代理：不再依赖系统代理是否已被浏览器读到。
+// 面板本身是 127.0.0.1，Chromium 默认绕过本地回环，不受该参数影响。
+const PROXY_FLAG = `--proxy-server=http://${CFG.PROXY_HOST}:${CFG.PROXY_PORT}`;
 const HEARTBEAT_TIMEOUT = 120 * 1000; // 页面最小化会被浏览器节流到约 1 分钟/次，留足余量
 const PID_POLL_INTERVAL = 2000;
 
@@ -137,6 +140,7 @@ function launch(url, onClosed) {
   const args = [
     `--app=${url}`,
     `--user-data-dir=${WINDOW_PROFILE}`,
+    PROXY_FLAG,
     `--${state.marker}`,
     '--no-first-run',
     '--no-default-browser-check',
@@ -201,4 +205,47 @@ function stop() {
   }
 }
 
-module.exports = { launch, beat, isAlive, stop, findBrowser, WINDOW_PROFILE };
+/**
+ * 在加速器自己的浏览器窗口里打开资源链接。
+ * 复用 window-profile（= 同一个强制走代理的浏览器进程 / 同一份 GitHub 登录态）：
+ *   - 主窗口还开着：新进程会把 --app=url 转交给现有浏览器，在同一个进程里开新窗口；
+ *   - 主窗口没起来：带 --proxy-server 新起一个进程，同样走加速通道。
+ * 这样即使系统里的 Edge/Chrome 早就开着、没读到系统代理，资源导航也能打开。
+ * @param {string} url
+ * @returns {Promise<{ok:boolean, reason?:string}>}
+ */
+function openResource(url) {
+  return new Promise((resolve) => {
+    if (!/^https?:\/\//i.test(String(url || ''))) return resolve({ ok: false, reason: 'BAD_URL' });
+    const exe = state.exe || findBrowser();
+    if (!exe) return resolve({ ok: false, reason: 'NO_BROWSER' });
+    prepareProfile();
+    const args = [
+      `--app=${url}`,
+      `--user-data-dir=${WINDOW_PROFILE}`,
+      PROXY_FLAG,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-mode',
+      '--disable-sync',
+      '--hide-crash-restore-bubble',
+      '--disable-features=Translate,MediaRouter,OptimizationHints',
+      '--window-size=1200,900',
+    ];
+    let child;
+    try {
+      child = spawn(exe, args, { stdio: 'ignore', windowsHide: false, detached: false });
+    } catch (e) {
+      return resolve({ ok: false, reason: 'SPAWN_FAILED' });
+    }
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+    child.once('error', () => done({ ok: false, reason: 'SPAWN_FAILED' }));
+    child.once('spawn', () => done({ ok: true }));
+    // 若只是把请求转交给现有浏览器，这个子进程会自行退出，不参与生命周期判定
+    try { child.unref(); } catch { /* 忽略 */ }
+    setTimeout(() => done({ ok: true }), 800);
+  });
+}
+
+module.exports = { launch, beat, isAlive, stop, findBrowser, openResource, WINDOW_PROFILE };
