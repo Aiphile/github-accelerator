@@ -1,4 +1,4 @@
-// 网络加速器 安装程序（Windows，per-user 安装，无需管理员权限）
+﻿// 网络加速器 安装程序（Windows，per-user 安装，无需管理员权限）
 // 编译：见 _build/build-installer.ps1；安装包载荷为嵌入资源 payload.zip。
 using System;
 using System.Drawing;
@@ -12,8 +12,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("网络加速器")]
 [assembly: AssemblyCompany("Aiphile")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("1.4.1")]
-[assembly: AssemblyFileVersion("1.4.1")]
+[assembly: AssemblyVersion("1.4.2")]
+[assembly: AssemblyFileVersion("1.4.2")]
 
 namespace GitHubAcceleratorSetup
 {
@@ -69,7 +69,7 @@ namespace GitHubAcceleratorSetup
             BackColor = Color.White;
 
             Label title = new Label();
-            title.Text = "网络加速器 v1.4.1";
+            title.Text = "网络加速器 v1.4.2";
             title.Font = new Font(Font.FontFamily, 16F, FontStyle.Bold);
             title.ForeColor = Color.FromArgb(29, 78, 216);
             title.AutoSize = true;

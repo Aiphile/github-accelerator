@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 
 const el = {
-  badge: $('badge'), badgeText: $('badge-text'), btnExit: $('btn-exit'), btnRestore: $('btn-restore'),
+  badge: $('badge'), badgeText: $('badge-text'), btnTray: $('btn-tray'), btnRestore: $('btn-restore'),
   console: $('console'), kicker: $('conn-kicker'), title: $('conn-title'), desc: $('conn-desc'),
   checkNote: $('check-note'), btnRecheck: $('btn-recheck'), btnToggle: $('btn-toggle'),
   mGh: $('m-gh'), mAc: $('m-ac'), mNodes: $('m-nodes'),
@@ -154,9 +154,20 @@ const TOUR_STEPS = [
     note: '只有 GitHub 打不开、其他站正常时，通常是 GitHub 主站链路问题，不是代理残留。',
     visual: `<div class="mini-panel">
       <div class="mini-topline"><span class="mini-logo">⚡</span><b>网络加速器</b><span class="mini-badge">● 已连接</span></div>
-      <div class="mini-actions"><span class="mini-rescue-btn">网络急救</span><span class="mini-quit">退出程序</span></div>
+      <div class="mini-actions"><span class="mini-rescue-btn">网络急救</span><span class="mini-quit">收进托盘</span></div>
       <div class="mini-alert"><span class="mini-warn">!</span><div><b>所有网站都打不开？</b><small>点「网络急救」，清除失效代理</small></div></div>
       <div class="mini-flow"><span>代理残留</span><i>→</i><span>一键清除</span><i>→</i><span class="ok">恢复上网</span></div>
+    </div>`,
+  },
+  {
+    title: '关了窗口也不掉线：收进托盘',
+    desc: '点右上角 ×、按 Alt+F4 或最小化，界面会收进右下角托盘，加速继续跑，正在下载的文件和 git clone 都不会断。',
+    note: '双击托盘图标可重新打开界面；要完全退出，右键托盘图标 →「退出程序」，那才会还原系统代理。',
+    visual: `<div class="mini-panel">
+      <div class="mini-topline"><span class="mini-logo">⚡</span><b>网络加速器</b><span class="mini-badge">● 已连接</span></div>
+      <div class="mini-actions"><span class="mini-rescue-btn">网络急救</span><span class="mini-quit">收进托盘</span></div>
+      <div class="mini-flow"><span>点 ×</span><i>→</i><span>右下角托盘</span><i>→</i><span class="ok">加速不停</span></div>
+      <div class="mini-switch-row"><div><b>托盘菜单</b><small>显示主界面 / 网络急救 / 退出程序</small></div><span class="mini-pill">右键</span></div>
     </div>`,
   },
 ];
@@ -591,7 +602,7 @@ function startPoll() {
 }
 
 // ---------- 心跳 ----------
-// 让后台知道「面板窗口还开着」；关闭窗口时后台据此退出并还原设置。
+// 让后台知道「面板窗口还开着」；窗口关掉后心跳自然停止，后台据此转入托盘常驻。
 let hbTimer = null;
 function heartbeat() {
   fetch('/api/heartbeat', { method: 'POST' }).catch(() => {});
@@ -721,8 +732,18 @@ async function restoreNetwork() {
   }
 }
 
-async function exitApp() {
-  if (!confirm('确认完全退出加速？\n\n退出后将还原系统代理与 Git 配置，加速立即停止。\n如需再次使用，双击桌面「网络加速器」即可。')) return;
+// 收进托盘：窗口隐藏、加速继续跑。
+// 右上角 × 与这个按钮做的是同一件事，真正的「退出」只留在托盘右键菜单里，
+// 避免「× 已经是退出，旁边又有一个退出程序」的重复。
+async function hideToTray() {
+  try {
+    const r = await api('/api/tray/hide', 'POST');
+    if (!r || !r.ok) throw new Error((r && r.error) || 'NO_TRAY');
+    toast('已收进托盘，加速继续运行。双击右下角托盘图标可重新打开', 3600);
+    return;
+  } catch { /* 托盘不可用，落到下面的一次性退出兜底 */ }
+
+  if (!confirm('这台电脑上托盘图标没能启动（可能被安全策略拦截）。\n\n要不要直接完全退出？退出后会还原系统代理与 Git 配置。')) return;
   try { await api('/api/shutdown', 'POST'); } catch { /* 忽略 */ }
   document.body.innerHTML = '<div style="display:grid;place-items:center;height:100vh;font-family:sans-serif;color:#55627a"><div style="text-align:center"><h2 style="font-size:18px;margin-bottom:8px">加速已退出</h2><p style="font-size:13px">系统代理与 Git 设置已还原，可关闭此页面。</p></div></div>';
   if (pollTimer) clearInterval(pollTimer);
@@ -757,7 +778,7 @@ async function loadAutostart() {
 el.btnToggle.addEventListener('click', toggle);
 el.btnRecheck.addEventListener('click', runTest);
 el.btnRefresh.addEventListener('click', refreshNodes);
-el.btnExit.addEventListener('click', exitApp);
+el.btnTray.addEventListener('click', hideToTray);
 el.btnRestore.addEventListener('click', restoreNetwork);
 el.gitToggle.addEventListener('change', toggleGit);
 el.autostart.addEventListener('change', toggleAutostart);

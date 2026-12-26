@@ -1,9 +1,10 @@
 'use strict';
 // 入口：启动加速代理 + 本地控制面板 + 应用窗口
 //
-// 生命周期约定（用户视角）：
+// 生命周期约定（用户视角，v1.4.2 起）：
 //   双击快捷方式 → 界面自动弹出，加速自动开启
-//   关闭界面窗口 → 加速自动还原，进程自动退出，不留残留配置
+//   最小化窗口 / 点右上角 × → 只是收进右下角托盘，加速继续跑（不再等于退出）
+//   真正退出 → 托盘右键「退出程序」，那时才还原代理与 Git 配置、结束后台进程
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +15,7 @@ const CFG = require('./config');
 const { AcceleratorProxy } = require('./proxy');
 const sys = require('./sysproxy');
 const appwin = require('./appwindow');
+const tray = require('./tray');
 
 const WEB_DIR = path.join(__dirname, 'web');
 const MIME = {
@@ -237,10 +239,10 @@ async function buildStatus() {
   const gitProxy = sys.getGitProxy();
   return {
     ok: true,
-    version: '1.4.1',
+    version: '1.4.2',
     node: process.version,
     platform: process.platform,
-    window: { alive: appwin.isAlive() },
+    window: { alive: appwin.isAlive(), tray: tray.isRunning() },
     proxy: {
       running: alive,
       host: CFG.PROXY_HOST,
@@ -368,6 +370,45 @@ const routes = {
     setTimeout(() => shutdown('USER_QUIT'), 200);
   },
 
+  // ---------------- 托盘（v1.4.2） ----------------
+  // 面板「收进托盘」：交给 tray-agent 把窗口 SW_HIDE，界面消失、加速继续
+  'POST /api/tray/hide': async (req, res) => {
+    if (!tray.isRunning()) return sendJSON(res, 503, { ok: false, error: 'NO_TRAY' });
+    tray.setCmd('hide');
+    sendJSON(res, 200, { ok: true });
+  },
+
+  // 「显示主界面」：窗口还在（只是藏着）→ 让助手还原；窗口已被 × 关掉 → 这里重新拉起
+  'POST /api/tray/show': async (req, res) => {
+    if (appwin.isAlive()) {
+      if (tray.isRunning()) tray.setCmd('show');
+      return sendJSON(res, 200, { ok: true, mode: 'cmd' });
+    }
+    openPanelWindow();
+    sendJSON(res, 200, { ok: true, mode: 'relaunch' });
+  },
+
+  // 托盘「退出程序」：真正退出，唯一会还原系统设置并结束进程的入口
+  'POST /api/tray/quit': async (req, res) => {
+    sendJSON(res, 200, { ok: true });
+    setTimeout(() => shutdown('TRAY_QUIT'), 300);
+  },
+
+  // 托盘助手轮询：取回待执行命令，同时充当它的存活心跳
+  'GET /api/tray/state': async (req, res) => {
+    tray.touch();
+    const systemProxy = sys.getSystemProxy();
+    const on = !!(systemProxy && systemProxy.enable);
+    sendJSON(res, 200, {
+      ok: true,
+      cmd: tray.takeCmd(),
+      winPid: appwin.pid(),
+      windowAlive: appwin.isAlive(),
+      label: on ? '加速中' : '加速已暂停',
+      proxyOn: on,
+    });
+  },
+
   // 开机自启：查询当前是否开启
   'GET /api/autostart': async (req, res) => {
     sendJSON(res, 200, { enabled: getAutostart() });
@@ -406,6 +447,9 @@ async function shutdown(reason) {
   const t0 = Date.now();
   const mark = (s) => console.log(`[exit] ${s} (${Date.now() - t0}ms)`);
   appwin.stop();
+  // 先让托盘图标消失，避免退出过程中还留着可点的入口
+  try { tray.stop(); } catch { /* 忽略 */ }
+  mark('界面与托盘已关闭');
   // 必须串行：两个还原函数各自「读 state → 改 → 写 state」，
   // 并行会互相覆盖，导致某一份备份丢失、配置残留
   await sys.disableSystemProxy().catch(() => {});
@@ -460,14 +504,40 @@ function openFallbackBrowser(url) {
   exec(cmd, { windowsHide: true }, () => {});
 }
 
-// 打开控制面板窗口。生命周期约定：关窗 = 停止加速并退出进程，后台不残留。
+// 第二次双击快捷方式：让已在运行的实例把界面显示出来（窗口可能收在托盘里）
+function wakeExisting() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; resolve(); } };
+    let req;
+    try {
+      req = http.request({
+        host: CFG.PROXY_HOST, port: CFG.WEB_PORT, path: '/api/tray/show', method: 'POST', timeout: 2000,
+      }, (res) => { res.resume(); res.on('end', done); });
+    } catch { return done(); }
+    req.on('error', done);
+    req.on('timeout', () => { try { req.destroy(); } catch { /* 忽略 */ } done(); });
+    req.end();
+    setTimeout(done, 2500);
+  });
+}
+
+// 打开控制面板窗口。
+// 生命周期约定：关窗 / 最小化只收进托盘，加速继续跑；托盘不可用时才退回「关窗 = 退出」。
 function openPanelWindow() {
   const url = `http://${CFG.PROXY_HOST}:${CFG.WEB_PORT}`;
   const r = appwin.launch(url, (reason) => {
-    if (reason === 'WINDOW_CLOSED') shutdown('WINDOW_CLOSED');
-    else if (reason === 'HEARTBEAT_TIMEOUT') shutdown('HEARTBEAT_TIMEOUT');
-    else {
-      console.log('[window] 应用窗口启动失败:', reason, '→ 改用默认浏览器');
+    if (reason === 'WINDOW_CLOSED' || reason === 'HEARTBEAT_TIMEOUT') {
+      if (tray.isRunning()) return enterTray(reason);
+      shutdown(reason);
+    } else {
+      console.log('[window] 应用窗口启动失败:', reason);
+      // 托盘常驻期间重开失败：不要弹外部浏览器，留在托盘让用户再点一次
+      if (tray.isRunning() && appwin.hadWindow()) {
+        tray.setCmd('winfail');
+        return;
+      }
+      console.log('[window] → 改用默认浏览器');
       openFallbackBrowser(url);
     }
   });
@@ -477,6 +547,13 @@ function openPanelWindow() {
   } else {
     console.log('[window] 应用窗口已打开:', r.exe);
   }
+}
+
+// 窗口没了（点 ×、Alt+F4，或页面失联）：转成托盘常驻，
+// 代理继续跑；托盘菜单「显示主界面」随时能把窗口拉回来。
+function enterTray(reason) {
+  console.log(`[tray] 窗口已关闭（${reason}），转入托盘常驻，加速继续运行`);
+  tray.setCmd('closed');
 }
 
 // ---------------- 开机自启（可选开关） ----------------
@@ -510,11 +587,13 @@ function setAutostart(enabled) {
 }
 
 (async () => {
-  console.log('网络加速器 v1.4.1  (GitHub + 学术文献 + USDA 报告)');
+  console.log('网络加速器 v1.4.2  (GitHub + 学术文献 + USDA 报告)');
 
-  // 已有实例在运行：不再启动第二份，避免两份实例互相覆盖代理配置
+  // 已有实例在运行：不再启动第二份，避免两份实例互相覆盖代理配置；
+  // 但要顺手把它的界面拉出来——窗口可能正收在托盘里。
   if (await portInUse(CFG.WEB_PORT)) {
-    console.log('[skip] 检测到已有实例在运行，本进程退出');
+    console.log('[skip] 检测到已有实例在运行，正在唤起它的界面');
+    await wakeExisting();
     process.exit(0);
   }
 
@@ -555,6 +634,9 @@ function setAutostart(enabled) {
   await new Promise((resolve) => web.listen(CFG.WEB_PORT, CFG.PROXY_HOST, resolve));
   const url = `http://${CFG.PROXY_HOST}:${CFG.WEB_PORT}`;
   console.log(`[web] 面板地址: ${url}`);
+
+  // 托盘助手要在开窗前起来，这样用户第一次最小化就能直接收进右下角
+  tray.start();
 
   // ---- 自动开启加速 ----
   // 先同步读一次真实代理设置，确保「原配置备份」是准确的，再动手写

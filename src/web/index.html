@@ -15,10 +15,10 @@
     <div class="brand">网络加速器<small>GitHub · 学术文献 · USDA 报告</small></div>
     <span class="badge" id="badge"><span class="dot"></span><span id="badge-text">启动中</span></span>
     <div class="spacer"></div>
-    <span class="ver">v1.4.1</span>
+    <span class="ver">v1.4.2</span>
     <button class="btn-guide" id="btn-guide" title="再看一遍使用引导" aria-label="打开使用引导"><span class="guide-mark">?</span><span class="guide-text">引导</span></button>
     <button class="btn-rescue" id="btn-restore" title="清除系统代理残留，恢复普通上网">网络急救</button>
-    <button class="btn-quit" id="btn-exit" title="停止加速并退出，还原系统代理与 Git 设置">退出程序</button>
+    <button class="btn-quit" id="btn-tray" title="把窗口收进右下角托盘，加速继续运行；要完全退出请右键托盘图标">收进托盘</button>
   </div>
 </header>
 
@@ -295,7 +295,7 @@
         <summary>不影响其他网站</summary>
         <div class="help-body">
           仅 GitHub 与上列文献站点走优选通道，其余流量按系统 DNS 原样透传。
-          若开启后其他网站异常，请先退出程序，程序会自动还原代理设置。
+          若开启后其他网站异常，点右上角「网络急救」或直接退出程序（托盘右键 →「退出程序」），程序会自动还原代理设置。
         </div>
       </details>
 
@@ -307,10 +307,13 @@
       </details>
 
       <details class="help">
-        <summary>关闭窗口 = 完全退出，不残留任何设置</summary>
+        <summary>关窗口 / 最小化 = 收进托盘，不会退出</summary>
         <div class="help-body">
-          点右上角 ×、按 Alt+F4、或点「退出程序」，三种方式效果相同：自动关闭加速、还原系统代理与 Git 配置、结束后台进程，不残留任何设置。
-          除非在任务管理器里强制结束进程，才可能出现残留；届时手动关闭
+          点右上角 ×、按 Alt+F4、或把窗口最小化，都只是把界面收进
+          <strong>右下角通知区域的托盘图标</strong>，加速继续运行，不影响正在进行的下载和 git clone。<br>
+          要重新打开界面：双击托盘图标，或再双击一次桌面快捷方式。<br>
+          <strong>要完全退出</strong>：右键托盘图标 →「退出程序」，那时才会还原系统代理与 Git 配置并结束后台进程。
+          除非在任务管理器里强制结束进程，否则不会留下残留；真残留了，手动关闭
           <code>设置 → 网络和 Internet → 代理 → 使用代理服务器</code> 即可恢复，重新打开程序也会自动修复。
         </div>
       </details>
@@ -318,11 +321,11 @@
   </section>
 
   <footer class="page-foot">
-    <span>网络加速器 v1.4.1</span>
+    <span>网络加速器 v1.4.2</span>
     <span class="sep">·</span>
     <span>本地隧道 127.0.0.1:17890</span>
     <span class="sep">·</span>
-    <span>不安装证书 · 不解密流量 · 关闭窗口即还原</span>
+    <span>不安装证书 · 不解密流量 · 窗口可收进托盘</span>
   </footer>
 
 </main>
