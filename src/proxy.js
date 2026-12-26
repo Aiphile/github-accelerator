@@ -5,7 +5,7 @@ const http = require('http');
 const net = require('net');
 const dns = require('dns');
 const CFG = require('./config');
-const { Resolver } = require('./resolver');
+const { Resolver, isSpeedHost } = require('./resolver');
 
 const dnsLookup = dns.promises.lookup;
 
@@ -197,8 +197,16 @@ class AcceleratorProxy {
     };
 
     // 一级：优选 IP（按测速排序，并行竞速）
+    // 下载型域名（吞吐优选的）例外：直接连吞吐排第一的 IP，不走 TCP 抢先竞速——
+    // 竞速比的是谁先连上，赢家可能恰好是下载很慢的节点（实测差 28 倍）。
     if (entry && entry.ok && left() > 0) {
       tried.add(entry);
+      if (isSpeedHost(host) && entry.kbps > 0) {
+        try {
+          const socket = await this.dial(entry.ip, port, Math.min(5000, left()));
+          return { socket, ip: entry.ip, ms: entry.ms, via: 'accelerated', alts: altsOf(entry, entry.ip) };
+        } catch { /* 吞吐第一的 IP 连不上 → 继续走下面的竞速/兜底 */ }
+      }
       const hit = await this.tryCandidates(entry, port, 3, Math.min(5000, left()));
       if (hit) {
         // 命中的是备用候选也照常使用，不再立刻触发重新测速：

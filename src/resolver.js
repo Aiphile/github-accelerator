@@ -26,6 +26,79 @@ function isCdnPoolHost(host) {
   return CDN_POOL_FOR.some((s) => h === s || h.endsWith('.' + s));
 }
 
+// 下载型域名：按实测吞吐排序（握手快 ≠ 下载快，见 config.SPEED_HOSTS 注释）
+const SPEED_HOSTS = CFG.SPEED_HOSTS || [];
+function isSpeedHost(host) {
+  const h = String(host || '').toLowerCase();
+  return SPEED_HOSTS.some((s) => h === s || h.endsWith('.' + s));
+}
+
+// 吞吐采样测速：通过指定 IP 直连 host（证书照常校验），读取最多 maxBytes
+// 或持续到 maxMs 后掐断，返回 { ok, kbps, bytes, ms }。
+// 只对已通过证书 + 后端校验的候选调用，不参与淘汰判定。
+function speedProbe(ip, host, path, opts = {}) {
+  const maxBytes = opts.maxBytes || 1200000;
+  const maxMs = opts.maxMs || 3500;
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    let firstByteAt = 0;
+    let bytes = 0;
+    let done = false;
+    let req = null;
+    const finish = (extra = {}) => {
+      if (done) return;
+      done = true;
+      const endAt = Date.now();
+      const flowMs = Math.max(endAt - (firstByteAt || t0), 30);
+      const kbps = bytes > 0 ? Math.round(bytes / 1024 / (flowMs / 1000)) : 0;
+      try { if (req) req.destroy(); } catch { /* 忽略 */ }
+      resolve({ ip, ok: kbps > 0, kbps, bytes, ms: endAt - t0, ...extra });
+    };
+    req = https.request({
+      host,
+      servername: host,
+      path,
+      method: 'GET',
+      headers: {
+        Host: host,
+        'User-Agent': 'Mozilla/5.0 (compatible; AcceleratorSpeedProbe/1.0)',
+        'Accept-Encoding': 'identity',
+      },
+      timeout: maxMs + 4000,
+      createConnection: () => tls.connect({ host: ip, port: 443, servername: host, rejectUnauthorized: true, timeout: 8000 }),
+    }, (res) => {
+      if ((res.statusCode || 0) >= 300) { res.resume(); return finish({ status: res.statusCode }); }
+      res.on('data', (c) => {
+        if (!firstByteAt) firstByteAt = Date.now();
+        bytes += c.length;
+        if (bytes >= maxBytes || Date.now() - t0 >= maxMs) finish({ status: res.statusCode });
+      });
+      res.on('end', () => finish({ status: res.statusCode, ended: true }));
+      res.on('error', (e) => finish({ err: e.code || e.message }));
+    });
+    req.on('error', (e) => finish({ err: e.code || e.message }));
+    req.on('timeout', () => finish({ err: 'TIMEOUT' }));
+    req.end();
+  });
+}
+
+// 对一组已通过校验的候选做吞吐探测；返回原数组元素 + kbps 字段（测不出来的 kbps=0）
+async function probeSpeeds(good, host) {
+  const spec = (CFG.SPEED_SAMPLE || {})[host];
+  if (!spec || !(spec.paths || []).length || !good.length) return null;
+  const results = await mapLimit(good, spec.concurrency || 4, async (g) => {
+    for (const p of spec.paths) {
+      const r = await speedProbe(g.ip, host, p, spec);
+      if (r.ok) return { ...g, kbps: r.kbps };
+    }
+    return { ...g, kbps: 0 };
+  });
+  if (!results.some((r) => r && r.kbps > 0)) return null;
+  const measured = results.filter((r) => r && r.kbps > 0).sort((a, b) => b.kbps - a.kbps);
+  const rest = results.filter((r) => r && !(r.kbps > 0));
+  return [...measured, ...rest];
+}
+
 // 并发受限的 map
 async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
@@ -302,16 +375,28 @@ class Resolver {
       // 严格校验的关键域名分两波、每波最多 4 个候选：
       // 第一波先覆盖「新解析 IP + 种子」；有可用结果立刻收手，避免探测风暴。
       // 第一波全灭时才试第二波（其余种子/备用），避免一次抖动就直接判 30 秒不可用。
-      results = await probeCandidates(ordered.slice(0, 4), host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3500), 150);
+      // 吞吐型域名例外：等足 2 秒收尾——「谁先回谁入选」会把握手慢几百毫秒
+      // 但下载快几十倍的候选直接截掉（实测就是这么丢掉 12.7 MB/s 节点的）。
+      const grace = isSpeedHost(host) ? 2000 : 150;
+      results = await probeCandidates(ordered.slice(0, 4), host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3500), grace);
       good = sortGood(results);
       if (!good.length && ordered.length > 4) {
-        const rest = await probeCandidates(ordered.slice(4, 8), host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3000), 150);
+        const rest = await probeCandidates(ordered.slice(4, 8), host, Math.min(CFG.PROBE_TIMEOUT || 4000, 3000), grace);
         results = results.concat(rest);
         good = sortGood(results);
       }
     } else {
       results = await probeCandidates(candidates, host);
       good = sortGood(results);
+    }
+
+    // 下载吞吐优选：对通过校验的候选做一次小流量实测，按速度从高到低重排
+    if (isSpeedHost(host) && good.length) {
+      const measured = await probeSpeeds(good, host);
+      if (measured) {
+        good = measured;
+        console.log(`[吞吐] ${host} ` + measured.filter((x) => x.kbps > 0).map((x) => `${x.ip}=${x.kbps}KB/s`).join(' '));
+      }
     }
 
     // 二次探测（仅资料站点）：跨境 Azure 边缘首次握手偶发超时，
@@ -334,12 +419,12 @@ class Resolver {
     const fallbacks = ordered.filter((ip) => !goodIps.has(ip))
       .sort((a, b) => backupRank(a) - backupRank(b)).slice(0, 3);
     const entry = good.length
-      ? { ip: good[0].ip, ms: good[0].ms, at: Date.now(), ok: true, candidates: good, fallbacks, reason: 'OK' }
+      ? { ip: good[0].ip, ms: good[0].ms, kbps: good[0].kbps || 0, at: Date.now(), ok: true, candidates: good, fallbacks, reason: 'OK' }
       : { ip: null, ms: -1, at: Date.now(), ok: false, candidates: [], fallbacks, reason: 'ALL_FAILED',
           errors: results.map((r) => `${r.ip}:${r.err}`).slice(0, 6) };
 
     this.cache.set(host, entry);
-    if (entry.ok) console.log(`[优选] ${host} -> ${entry.ip} (${entry.ms}ms, ${good.length}/${candidates.length} 可用)`);
+    if (entry.ok) console.log(`[优选] ${host} -> ${entry.ip} (${entry.ms}ms${entry.kbps ? ', ' + entry.kbps + 'KB/s' : ''}, ${good.length}/${candidates.length} 可用)`);
     else console.log(`[优选] ${host} 无可达 IP (${entry.reason})`);
     return entry;
   }
@@ -382,7 +467,7 @@ class Resolver {
   snapshot() {
     const out = {};
     for (const [host, e] of this.cache) {
-      out[host] = { ip: e.ip, ms: e.ms, ok: e.ok, age: Date.now() - e.at, reason: e.reason };
+      out[host] = { ip: e.ip, ms: e.ms, ok: e.ok, age: Date.now() - e.at, reason: e.reason, kbps: e.kbps || 0 };
     }
     return out;
   }
@@ -401,4 +486,4 @@ class Resolver {
   }
 }
 
-module.exports = { Resolver, probeIP, dohQuery, mapLimit, orderCandidates };
+module.exports = { Resolver, probeIP, dohQuery, mapLimit, orderCandidates, speedProbe, isSpeedHost };

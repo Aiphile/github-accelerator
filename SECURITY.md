@@ -14,6 +14,7 @@ Please report security issues privately via **Security → Report a vulnerabilit
 
 - 本工具是 Windows 本地 TCP 转发程序：不安装根证书、不解密传输层安全协议（TLS, Transport Layer Security），无法读取账号、密码或传输内容。
 - 流量经本地隧道直达目标站点，不经过第三方服务器；只对配置中列出的 GitHub、学术文献与 USDA 域名做节点优选。
+- 下载吞吐探测只读取 GitHub 公开仓库源码包的开头一小段（每个候选 ≤ 1.2 MB，读完即断开），用于比较各节点的下载速度，不发送任何用户数据、不记录下载内容。
 - 无账号体系、无遥测、无统计埋点。浏览器配置、访问日志、代理状态与进程号仅在用户本机的 `runtime/` 下生成，已由 `.gitignore` 排除，不进入本仓库。
 - 托盘图标由系统自带的 Windows PowerShell 承载（`src/tray-agent.ps1`，仅使用 .NET Framework 的 WinForms 与 Win32 窗口调用）。它只做三件事：显示托盘图标与菜单、按窗口标题与窗口进程 PID 定位本程序自己的面板窗口并切换显示与隐藏、每 0.8 秒向本机 `127.0.0.1:17891` 取一次命令。它不联网、不写文件、不读取用户数据，主进程退出后同步退出。
 - 发布附件 `github-accelerator-setup-v*.exe` 与 `github-accelerator-portable-v*.zip` 由本仓库源码与 Node.js 官方 Windows 运行时构建；安装程序仅解压到当前用户目录并创建快捷方式，无需管理员权限、不注册系统服务、不采集任何数据。

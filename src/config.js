@@ -147,6 +147,27 @@ module.exports = {
   // 已知受限、需要降级处理的域名（按 SNI 被定向阻断）
   LIMITED_DOMAINS: ['raw.githubusercontent.com', 'gist.github.com'],
 
+  // ---------------- 下载吞吐优选（v1.4.3） ----------------
+  // 这些域名的用途是传大文件：握手快 ≠ 下载快。
+  // 实测（同一天同一网络，取 codeload 源码包）：
+  //   某节点握手 173ms  → 446 KB/s
+  //   另一节点握手 ~450ms → 12.7 MB/s（差 28 倍）
+  // 所以对它们多做一步「小流量吞吐探测」，按实测速度排序后再选节点。
+  SPEED_HOSTS: ['codeload.github.com'],
+  SPEED_SAMPLE: {
+    'codeload.github.com': {
+      // 测速样本：公开仓库的源码包（codeload 不支持 Range，读够 maxBytes 就掐断）
+      paths: [
+        '/lodash/lodash/zip/refs/heads/main',
+        '/axios/axios/zip/refs/heads/main',
+        '/d3/d3/zip/refs/heads/main',
+      ],
+      maxBytes: 1200000, // 单次最多读 1.2 MB
+      maxMs: 3500,       // 单次最多测 3.5 秒
+      concurrency: 4,    // 同时测几个候选
+    },
+  },
+
   // 种子 IP：DoH 与系统 DNS 都拿不到时的兜底
   // 注意：必须是「该域名自己的」前端 IP。曾误用 github.com 的 IP 作 codeload 种子，
   // 证书校验能过但返回 404，已按实测结果修正。

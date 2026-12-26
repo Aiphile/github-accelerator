@@ -239,7 +239,7 @@ async function buildStatus() {
   const gitProxy = sys.getGitProxy();
   return {
     ok: true,
-    version: '1.4.2',
+    version: '1.4.3',
     node: process.version,
     platform: process.platform,
     window: { alive: appwin.isAlive(), tray: tray.isRunning() },
@@ -587,7 +587,7 @@ function setAutostart(enabled) {
 }
 
 (async () => {
-  console.log('网络加速器 v1.4.2  (GitHub + 学术文献 + USDA 报告)');
+  console.log('网络加速器 v1.4.3  (GitHub + 学术文献 + USDA 报告)');
 
   // 已有实例在运行：不再启动第二份，避免两份实例互相覆盖代理配置；
   // 但要顺手把它的界面拉出来——窗口可能正收在托盘里。

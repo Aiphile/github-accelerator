@@ -35,6 +35,7 @@ const HOST_LABELS = {
   'github.com': 'GitHub 主站',
   'api.github.com': 'GitHub API',
   'codeload.github.com': '源码包下载',
+  'release-assets.githubusercontent.com': 'Release 附件下载',
   'objects.githubusercontent.com': 'Release 下载',
   'gist.github.com': 'Gist',
   'raw.githubusercontent.com': 'raw 文件',
@@ -123,7 +124,7 @@ const TOUR_STEPS = [
   },
   {
     title: '节点优选：挑最快的线路',
-    desc: '节点按延迟从低到高排列，可按 GitHub / 学术 / 农业数据筛选。点任意节点复制域名；线路变化时点「重新测速」。',
+    desc: '节点按延迟从低到高排列；「源码包下载」按实测下载速度选节点，显示的是速度。可按 GitHub / 学术 / 农业数据筛选。点任意节点复制域名；线路变化时点「重新测速」。',
     note: '绿点表示优选成功；橙点表示已降级直连。',
     visual: `<div class="mini-panel">
       <div class="mini-row"><span class="mini-label">节点优选</span><span class="mini-chips"><i class="on">全部</i><i>GitHub</i><i>学术</i></span></div>
@@ -302,6 +303,19 @@ function latClass(ms) {
   return 'bad';
 }
 
+// 下载速度展示（吞吐优选域名专用；其余域名仍显示握手延迟）
+function fmtSpeed(kbps) {
+  if (!kbps) return '—';
+  if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`;
+  return `${Math.round(kbps)} KB/s`;
+}
+
+function speedClass(kbps) {
+  if (kbps >= 2048) return 'good';
+  if (kbps >= 512) return 'mid';
+  return 'bad';
+}
+
 function relTime(ts) {
   if (!ts) return '尚未检测';
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -461,6 +475,7 @@ function renderNodes(servers) {
   lastServers = servers || {};
   const entries = Object.entries(lastServers).map(([host, e]) => ({
     host, ip: e.ip, ms: e.ms, ok: !!(e.ok && e.ip), reason: e.reason, age: e.age,
+    kbps: e.kbps || 0,
     cat: hostCat(host),
   }));
   const okList = entries.filter((e) => e.ok).sort((a, b) => a.ms - b.ms);
@@ -489,10 +504,15 @@ function renderNodes(servers) {
       const sub = e.ok
         ? `${label ? e.host + ' · ' : ''}${e.ip}`
         : `${label ? e.host + ' · ' : ''}${e.reason === 'NO_CANDIDATE' ? '无解析结果' : '优选失败，已降级直连'}`;
-      const lc = e.ok ? latClass(e.ms) : 'none';
-      const barW = e.ok ? Math.max(8, Math.min(100, Math.round((e.ms / 1500) * 100))) : 0;
-      const latTxt = e.ok ? `${e.ms} ms` : '—';
-      return `<div class="node" data-host="${e.host}" title="点击复制域名 ${e.host}">
+      const lc = e.ok ? (e.kbps > 0 ? speedClass(e.kbps) : latClass(e.ms)) : 'none';
+      const barW = e.ok
+        ? (e.kbps > 0
+          ? Math.max(8, Math.min(100, Math.round((e.kbps / 12800) * 100)))
+          : Math.max(8, Math.min(100, Math.round((e.ms / 1500) * 100))))
+        : 0;
+      const latTxt = e.ok ? (e.kbps > 0 ? fmtSpeed(e.kbps) : `${e.ms} ms`) : '—';
+      const tip = `点击复制域名 ${e.host}${e.kbps > 0 ? ` · 实测下载 ${fmtSpeed(e.kbps)}` : ''}`;
+      return `<div class="node" data-host="${e.host}" title="${tip}">
         <span class="node-dot ${dot}"></span>
         <div class="node-main">
           <div class="node-name">${name}</div>
