@@ -1,0 +1,29 @@
+# 构建产物与运行态
+build/
+dist/
+runtime/
+*.exe
+*.zip
+*.log
+*.obj
+*.o
+*.res
+
+# 本地发布/审计/测试临时文件
+.publish_repo/
+.audit_*/
+审计-*/
+qa/*.png
+qa/*.txt
+
+# 密钥与本地凭据
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+secrets*
+keys.json
+credentials.json
+token*.txt
