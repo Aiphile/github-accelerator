@@ -2,7 +2,7 @@
 
 ## Supported versions / 支持范围
 
-仅最新发布的 Windows 原生版（当前 v2.1.0）获得安全修复；旧 Electron 桌面版（v1.7.1）已停止维护并退役，不再提供安全更新。
+仅最新发布的 Windows 原生版（当前 v2.2.0）获得安全修复；旧 Electron 桌面版（v1.7.1）已停止维护并退役，不再提供安全更新。
 
 ## Reporting a vulnerability / 漏洞反馈
 

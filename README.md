@@ -1,16 +1,16 @@
-# 网络加速器 · Windows 原生版（v2.1.0）
+# 网络加速器 · Windows 原生版（v2.2.0）
 
 Windows 本地网络加速器，**C++ 全原生桌面客户端**：单个 exe 约 **0.8 MB**，不携带 Electron / Chromium / Node.js，界面与桌面悬浮球全部用 Direct2D + DirectWrite 自绘。
 
 面向 GitHub、16 个实测偏慢的学术文献站，以及 USDA 农业报告站。打开即自动开启系统代理与 Git 代理；免证书、免管理员，只做本地 TCP 转发，TLS 始终由浏览器与站点端到端完成。
 
-> **本仓库已切换为 C++ 原生版主线（v2.1.0）**：只发布安装版（不再提供便携包）；原 Electron 桌面版（v1.7.1）已停止维护并移除历史安装包，请先卸载旧版再安装本版。
+> **本仓库已切换为 C++ 原生版主线（v2.2.0）**：只发布安装版（不再提供便携包）；原 Electron 桌面版（v1.7.1）已停止维护并移除历史安装包，请先卸载旧版再安装本版。
 
 ## 下载与安装
 
 | 文件 | 说明 |
 |---|---|
-| [github-accelerator-native-setup-v2.1.0.exe](https://github.com/Aiphile/github-accelerator/releases/latest/download/github-accelerator-native-setup-v2.1.0.exe) | 唯一发布物 · 安装版：一键安装到 `%LOCALAPPDATA%\Programs\GitHubAcceleratorNative`，创建快捷方式并登记「应用和功能」，带独立卸载程序 |
+| [github-accelerator-native-setup-v2.2.0.exe](https://github.com/Aiphile/github-accelerator/releases/latest/download/github-accelerator-native-setup-v2.2.0.exe) | 唯一发布物 · 安装版：一键安装到 `%LOCALAPPDATA%\Programs\GitHubAcceleratorNative`，创建快捷方式并登记「应用和功能」，带独立卸载程序 |
 | [GitHub Releases](https://github.com/Aiphile/github-accelerator/releases) | 全部版本、校验值与更新记录 |
 
 - 系统要求：Windows 10 / 11 x64；无需管理员权限，无需另装 .NET / VC++ 运行库。
@@ -18,7 +18,7 @@ Windows 本地网络加速器，**C++ 全原生桌面客户端**：单个 exe �
 
 ## 体积与资源
 
-| 项目 | Electron 桌面版 v1.7.1（已退役） | C++ 原生版 v2.1.0 |
+| 项目 | Electron 桌面版 v1.7.1（已退役） | C++ 原生版 v2.2.0 |
 |---|---|---|
 | 可执行文件 | 约 150 MB（另带整套 Chromium 运行时，解压后约 310 MB） | **约 0.8 MB 单文件** |
 | 运行时依赖 | Electron / Chromium / Node.js | 仅 Windows 自带系统 DLL（无第三方运行库） |
@@ -28,7 +28,7 @@ Windows 本地网络加速器，**C++ 全原生桌面客户端**：单个 exe �
 
 ## 功能
 
-- **桌面悬浮球**：默认开启，76×84 DIP 透明无边框置顶、不占任务栏，默认停在工作区右侧垂直居中（避开右下角通知区）。圆形球 54 px，外圈与底部胶囊显示「加速中 / 检测中 / 已暂停 / 未连接」；左键唤回主界面，按住可拖动并记住位置（自动限制在当前显示器工作区内），右键菜单为「打开主界面 / 隐藏悬浮球（可在主界面重新开启）/ 退出程序（还原网络）」。主界面顶栏与托盘右键菜单均可切换开关；收进托盘时若悬浮球开启则不再弹提示气泡。
+- **桌面悬浮球**：默认开启，76×84 DIP 透明无边框置顶、不占任务栏，默认停在工作区右侧垂直居中（避开右下角通知区）。圆形球 54 px，外圈与底部胶囊实时同步主状态：「加速中 / 检测中 / 已暂停 / 未连接 / 连接异常」；当自检判定 GitHub 未连通时，外圈、状态点与胶囊变红并显示「连接异常」（与主界面提示保持一致）。**左键单击循环显示 / 隐藏主界面**（主窗口可见时隐藏到托盘，隐藏或最小化时唤回并置前；隐藏期间加速照常运行），按住可拖动并记住位置（自动限制在当前显示器工作区内），右键菜单为「打开主界面 / 隐藏悬浮球（可在主界面重新开启）/ 退出程序（还原网络）」。主界面顶栏与托盘右键菜单均可切换开关；收进托盘时若悬浮球开启则不再弹提示气泡。
 - **退出与最小化**：点主窗口 × 或按 Alt+F4 = 完全退出（还原系统代理与 Git、移除托盘与悬浮球、清理 pid）；最小化 = 只缩到任务栏；「收进托盘」= 隐藏主窗口、加速与悬浮球继续运行。退出入口还有托盘菜单与悬浮球右键菜单。
 - **双皮肤同形**：顶栏「风格」在「原版」（浅蓝白）与「仿终末地风格」（纸白 `#F4F4F2` + 墨黑 `#161616` + 信号黄 `#FFFA00`、直角描边与硬阴影）之间切换，选择写入 `runtime\prefs.json`，重启保留。悬浮球两种皮肤都是同一枚圆形球、相同尺寸与位置，只换配色和闪电色（原版白球蓝闪电，终末地黑球黄闪电）。
 - **打开即加速**：启动后自动开启系统代理与 Git 代理；先等 `github.com` 首次优选落地，再做端到端自检（GitHub + 学术站点）。偶发握手超时会自动刷新节点复测一次。
@@ -59,8 +59,8 @@ Windows 本地网络加速器，**C++ 全原生桌面客户端**：单个 exe �
 # 也可分步：
 .\build.ps1 -MinGW "D:\tools\mingw64\mingw64\bin"   # -> build\github-accelerator.exe
 .\build-uninstaller.ps1                             # -> build\tools\卸载程序.exe
-.\build-payload.ps1                                 # -> build\payload-v2.1.0.zip（仅内部载荷，不发布）
-.\build-installer.ps1                               # -> dist\github-accelerator-native-setup-v2.1.0.exe
+.\build-payload.ps1                                 # -> build\payload-v2.2.0.zip（仅内部载荷，不发布）
+.\build-installer.ps1                               # -> dist\github-accelerator-native-setup-v2.2.0.exe
 ```
 
 `build.ps1` 编译 `src\*.cpp` 与 `res\app.rc`，静态链接 `-ld2d1 -ldwrite -lws2_32 -lwinhttp -lwininet -lsecur32 -lcrypt32 -lshlwapi -lole32 -luuid -lgdi32 -lshell32 -luser32 -ladvapi32 -lcomctl32 -ldwmapi`。安装器与卸载器是 .NET Framework 4 的 WinForms 小程序，不需要管理员权限，源码在 `installer\`。
@@ -95,6 +95,7 @@ build-release.ps1      一键构建安装版并生成 SHA256SUMS.txt
 
 ## 版本说明
 
+- **v2.2.0**：响应 Issue #3 反馈——悬浮球实时同步「连接异常」（外圈与状态点变红，胶囊同步显示），左键单击悬浮球循环显示 / 隐藏主界面；托盘提示同步异常状态。
 - v2.1.0 起只提供安装版，不再提供便携 zip；原 Electron 桌面版（v1.7.1）已停止维护，本仓库已由 C++ 原生版接管。
 - **不要与旧 Electron 版同时运行**：两者都使用 `127.0.0.1:17890`，会争抢端口与系统代理；升级前请先卸载旧版。
 - 桌面悬浮球为原生独立置顶透明窗口（`WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`），不占任务栏，关闭主窗口时一并销毁。

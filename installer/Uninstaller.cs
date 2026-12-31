@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("网络加速器 原生版")]
 [assembly: AssemblyCompany("Aiphile")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("2.1.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
-[assembly: AssemblyFileVersion("2.1.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
+[assembly: AssemblyVersion("2.2.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
+[assembly: AssemblyFileVersion("2.2.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
 
 namespace GitHubAcceleratorNativeUninstaller
 {

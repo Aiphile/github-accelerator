@@ -15,7 +15,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = $PSScriptRoot
 if (-not $Exe) { $Exe = Join-Path $root 'build\github-accelerator.exe' }
-if (-not $OutZip) { $OutZip = Join-Path $root 'build\payload-v2.1.0.zip' }
+if (-not $OutZip) { $OutZip = Join-Path $root 'build\payload-v2.2.0.zip' }
 if (-not (Test-Path -LiteralPath $Exe)) { throw "缺少原生可执行文件: $Exe（先运行 build.ps1）" }
 
 $uninstaller = Join-Path $root 'build\tools\卸载程序.exe'

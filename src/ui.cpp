@@ -54,12 +54,17 @@ static void MakeRect(D2D1_RECT_F& r, float l, float t, float rr, float b) {
 static const char* FloatStateOf(const AppStatus& s) {
     if (!s.proxyRunning) return "off";
     if (s.testRunning) return "testing";
-    return s.sysPointsToUs ? "on" : "paused";
+    if (!s.sysPointsToUs) return "paused";
+    // 主界面自检判定「连接异常 / 未连通」时，悬浮球必须同步成红色异常态，
+    // 不能因为系统代理仍指向本机就继续显示绿色「加速中」。
+    if (s.hasResult && !s.test.ok) return "bad";
+    return "on";
 }
 static const char* FloatStateLabel(const std::string& st) {
     if (st == "on") return "加速中";
     if (st == "testing") return "检测中";
     if (st == "paused") return "已暂停";
+    if (st == "bad") return "连接异常";
     return "未连接";
 }
 
@@ -2035,16 +2040,18 @@ void Ui::drawFloat() {
                 if (st == "on") { ring = Mk(0x22c55e); dot = Mk(0x22c55e); halo = Mk(0x22c55e, 0.24f); }
                 else if (st == "testing") { ring = Mk(0x3b82f6); dot = Mk(0x3b82f6); halo = Mk(0x3b82f6, 0.26f); }
                 else if (st == "paused") { ring = Mk(0xf59e0b); dot = Mk(0xf59e0b); halo = Mk(0xf59e0b, 0.24f); }
+                else if (st == "bad") { ring = Mk(0xef4444); dot = Mk(0xef4444); halo = Mk(0xef4444, 0.28f); }
                 else { ring = Mk(0xcbd5e1); dot = Mk(0x94a3b8); halo = Mk(0x94a3b8, 0.18f); }
-                labelBg = Mk(0x0f172a, floatHover_ ? 0.96f : 0.88f);
+                labelBg = (st == "bad") ? Mk(0xb91c1c, floatHover_ ? 0.98f : 0.94f) : Mk(0x0f172a, floatHover_ ? 0.96f : 0.88f);
                 labelTx = Mk(0xffffff);
             } else {
                 if (st == "on") { ring = Mk(0xFFFA00); dot = Mk(0xFFFA00); halo = Mk(0xFFFA00, 0.30f); }
                 else if (st == "testing") { ring = Mk(0x38bdf8); dot = Mk(0x38bdf8); halo = Mk(0x38bdf8, 0.30f); }
                 else if (st == "paused") { ring = Mk(0xfb923c); dot = Mk(0xfb923c); halo = Mk(0xfb923c, 0.30f); }
+                else if (st == "bad") { ring = Mk(0xef4444); dot = Mk(0xef4444); halo = Mk(0xef4444, 0.32f); }
                 else { ring = Mk(0x9ca3af); dot = Mk(0x9ca3af); halo = Mk(0x9ca3af, 0.24f); }
-                labelBg = Mk(0xFFFA00);
-                labelTx = Mk(0x161616);
+                labelBg = (st == "bad") ? Mk(0xef4444) : Mk(0xFFFA00);
+                labelTx = (st == "bad") ? Mk(0xffffff) : Mk(0x161616);
             }
 
             // 1) soft drop shadow under the ball (box-shadow: 0 5px 14px)
@@ -2278,7 +2285,7 @@ LRESULT Ui::handleFloatMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             floatDragging_ = false;
             ReleaseCapture();
             if (wasDrag) saveFloatPosition();
-            else showWindow();
+            else toggleMainWindow();
         }
         return 0;
     case WM_CAPTURECHANGED:
@@ -2342,7 +2349,8 @@ void Ui::removeTray() {
 void Ui::updateTrayTip(bool force) {
     if (!trayAdded_ || !hwnd_) return;
     bool on = st_.proxyRunning && st_.sysPointsToUs;
-    std::string tip = on ? "网络加速器 · 加速中" : "网络加速器 · 加速已暂停";
+    bool bad = on && !st_.testRunning && st_.hasResult && !st_.test.ok;
+    std::string tip = bad ? "网络加速器 · 连接异常" : (on ? "网络加速器 · 加速中" : "网络加速器 · 加速已暂停");
     if (!force && tip == trayTip_) return;
     trayTip_ = tip;
     NOTIFYICONDATAW n{};
@@ -2378,8 +2386,9 @@ void Ui::trayRescue() {
 void Ui::showTrayMenu() {
     if (!hwnd_) return;
     bool on = st_.proxyRunning && st_.sysPointsToUs;
+    bool bad = on && !st_.testRunning && st_.hasResult && !st_.test.ok;
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING | MF_GRAYED, ID_TRAY_STATUS, on ? L"● 加速中" : L"○ 加速已暂停");
+    AppendMenuW(m, MF_STRING | MF_GRAYED, ID_TRAY_STATUS, bad ? L"● 连接异常" : (on ? L"● 加速中" : L"○ 加速已暂停"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_TRAY_SHOW, L"显示主界面");
     AppendMenuW(m, MF_STRING, ID_TRAY_FLOAT, prefs_.floatEnabled ? L"隐藏桌面悬浮球" : L"显示桌面悬浮球");
@@ -2411,6 +2420,16 @@ void Ui::showWindow() {
     ShowWindow(hwnd_, SW_SHOWNORMAL);
     SetForegroundWindow(hwnd_);
     refreshStatus();
+}
+void Ui::toggleMainWindow() {
+    if (!hwnd_) return;
+    // 左键单击悬浮球：主窗口当前可见（且未最小化）→ 隐藏；否则 → 显示并置前。
+    // 隐藏只收起窗口，不退出程序，加速继续在后台运行。
+    if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+        hideToTray();
+    } else {
+        showWindow();
+    }
 }
 void Ui::hideToTray() {
     if (!hwnd_) return;

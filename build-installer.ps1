@@ -10,8 +10,8 @@ $root = $PSScriptRoot
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $src = Join-Path $root 'installer\Setup.cs'
 $icon = Join-Path $root 'res\app.ico'
-if (-not $PayloadZip) { $PayloadZip = Join-Path $root 'build\payload-v2.1.0.zip' }
-if (-not $OutFile) { $OutFile = Join-Path $root 'dist\github-accelerator-native-setup-v2.1.0.exe' }
+if (-not $PayloadZip) { $PayloadZip = Join-Path $root 'build\payload-v2.2.0.zip' }
+if (-not $OutFile) { $OutFile = Join-Path $root 'dist\github-accelerator-native-setup-v2.2.0.exe' }
 
 if (-not (Test-Path -LiteralPath $csc)) { throw "未找到 csc.exe: $csc" }
 if (-not (Test-Path -LiteralPath $PayloadZip)) { throw "未找到载荷 zip: $PayloadZip" }

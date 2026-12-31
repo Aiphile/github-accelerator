@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Aiphile"
             VALUE "FileDescription", "GitHub Accelerator Native"
-            VALUE "FileVersion", "2.1.0.0"
+            VALUE "FileVersion", "2.2.0.0"
             VALUE "InternalName", "github-accelerator"
             VALUE "OriginalFilename", "github-accelerator.exe"
             VALUE "ProductName", "GitHub Accelerator"
-            VALUE "ProductVersion", "2.1.0.0"
+            VALUE "ProductVersion", "2.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

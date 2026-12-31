@@ -3,7 +3,7 @@
 #include <vector>
 
 namespace cfg {
-constexpr const char* APP_VERSION = "2.1.0";
+constexpr const char* APP_VERSION = "2.2.0";
 constexpr const char* PROXY_HOST = "127.0.0.1";
 constexpr int PROXY_PORT = 17890;
 constexpr int PROXY_TIMEOUT_PORT = 443;

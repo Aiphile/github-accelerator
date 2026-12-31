@@ -18,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("网络加速器 原生版")]
 [assembly: AssemblyCompany("Aiphile")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("2.1.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
-[assembly: AssemblyFileVersion("2.1.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
+[assembly: AssemblyVersion("2.2.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
+[assembly: AssemblyFileVersion("2.2.0.0")] // preflight-audit:ignore (version, not an IPv4 address)
 
 namespace GitHubAcceleratorSetup
 {
@@ -94,7 +94,7 @@ namespace GitHubAcceleratorSetup
             BackColor = Color.White;
 
             Label title = new Label();
-            title.Text = "网络加速器 · 原生版 v2.1.0";
+            title.Text = "网络加速器 · 原生版 v2.2.0";
             title.Font = new Font(Font.FontFamily, 16F, FontStyle.Bold);
             title.ForeColor = Color.FromArgb(29, 78, 216);
             title.AutoSize = true;
@@ -279,7 +279,7 @@ namespace GitHubAcceleratorSetup
             {
                 if (k == null) throw new ApplicationException("无法写入卸载登记项。");
                 k.SetValue("DisplayName", "网络加速器 原生版", RegistryValueKind.String);
-                k.SetValue("DisplayVersion", "2.1.0", RegistryValueKind.String);
+                k.SetValue("DisplayVersion", "2.2.0", RegistryValueKind.String);
                 k.SetValue("Publisher", "Aiphile", RegistryValueKind.String);
                 k.SetValue("DisplayIcon", launcher + ",0", RegistryValueKind.String);
                 k.SetValue("InstallLocation", targetDir, RegistryValueKind.String);

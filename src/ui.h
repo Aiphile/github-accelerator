@@ -20,6 +20,7 @@ public:
     void onTimer();
     LRESULT handleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp);
     void showWindow();
+    void toggleMainWindow();
     void hideToTray();
     HWND hwnd() const { return hwnd_; }
 
